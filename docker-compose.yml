@@ -1,0 +1,18 @@
+services:
+  figcraft-hub:
+    build:
+      context: .
+      args:
+        FIGCRAFT_VERSION: "0.21.0"
+    container_name: figcraft-hub
+    restart: unless-stopped
+    ports:
+      - "9003:3000"
+    environment:
+      - PUBLIC_URL=${PUBLIC_URL:-http://localhost:9003}
+      - INVITE_ONLY=${INVITE_ONLY:-false}
+    volumes:
+      - figcraft-hub-data:/data
+
+volumes:
+  figcraft-hub-data:

@@ -1,0 +1,343 @@
+import { Hono } from 'hono';
+import { z } from 'zod';
+import type { AppEnv } from '../app.js';
+import {
+  canManageTeam,
+  generateId,
+  generateToken,
+  getTeamMemberRole,
+  slugify,
+} from '../auth/service.js';
+
+const createTeamSchema = z.object({
+  name: z.string().trim().min(2, 'Nome do time precisa ter pelo menos 2 caracteres').max(80),
+});
+
+const updateMemberRoleSchema = z.object({
+  role: z.enum(['admin', 'editor', 'commenter', 'viewer']),
+});
+
+const createInviteSchema = z.object({
+  email: z.string().trim().email().optional().or(z.literal('')),
+  role: z.enum(['admin', 'editor', 'commenter', 'viewer']).default('editor'),
+  expiresInDays: z.number().int().min(1).max(30).default(7),
+});
+
+async function revokeUserLinksInTeam(
+  c: { get: AppEnv['Variables'] extends Record<string, unknown> ? <K extends keyof AppEnv['Variables']>(k: K) => AppEnv['Variables'][K] : never },
+  teamId: string,
+  userId: string
+): Promise<void> {
+  const db = c.get('db');
+  const bridge = c.get('bridge');
+  const active = db
+    .prepare(
+      `SELECT al.id, al.figcraft_file_id, al.figcraft_link_id
+       FROM active_links al
+       JOIN files f ON f.id = al.file_id
+       WHERE f.team_id = ? AND al.user_id = ? AND al.revoked_at IS NULL`
+    )
+    .all(teamId, userId) as Array<{ id: string; figcraft_file_id: string; figcraft_link_id: string }>;
+
+  const now = new Date().toISOString();
+  for (const link of active) {
+    try {
+      await bridge.revokeLink(link.figcraft_file_id, link.figcraft_link_id);
+    } catch {
+      // File or link may already be expired/removed on figcraft-server
+    }
+    db.prepare('UPDATE active_links SET revoked_at = ? WHERE id = ?').run(now, link.id);
+  }
+}
+
+export function createTeamRoutes() {
+  const app = new Hono<AppEnv>();
+
+  app.get('/', (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const db = c.get('db');
+    const teams = db
+      .prepare(
+        `SELECT t.id, t.name, t.slug, t.created_at as createdAt, tm.role,
+                (SELECT COUNT(*) FROM team_members m WHERE m.team_id = t.id) as memberCount,
+                (SELECT COUNT(*) FROM projects p WHERE p.team_id = t.id) as projectCount,
+                (SELECT COUNT(*) FROM files f WHERE f.team_id = t.id) as fileCount
+         FROM teams t
+         JOIN team_members tm ON tm.team_id = t.id
+         WHERE tm.user_id = ?
+         ORDER BY t.created_at ASC`
+      )
+      .all(user.id);
+
+    return c.json({ teams });
+  });
+
+  app.post('/', async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = createTeamSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message || 'Dados inválidos' }, 400);
+    }
+
+    const db = c.get('db');
+    const teamId = generateId();
+    const projectId = generateId();
+    const slug = slugify(parsed.data.name);
+    const now = new Date().toISOString();
+
+    const tx = db.transaction(() => {
+      db.prepare('INSERT INTO teams (id, name, slug, created_by, created_at) VALUES (?, ?, ?, ?, ?)').run(
+        teamId,
+        parsed.data.name,
+        slug,
+        user.id,
+        now
+      );
+      db.prepare('INSERT INTO team_members (team_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)').run(
+        teamId,
+        user.id,
+        'owner',
+        now
+      );
+      db.prepare(
+        'INSERT INTO projects (id, team_id, name, description, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(projectId, teamId, 'Geral', 'Projeto inicial do time', user.id, now, now);
+    });
+    tx();
+
+    return c.json(
+      {
+        team: {
+          id: teamId,
+          name: parsed.data.name,
+          slug,
+          role: 'owner',
+          memberCount: 1,
+          projectCount: 1,
+          fileCount: 0,
+          createdAt: now,
+        },
+      },
+      201
+    );
+  });
+
+  app.patch('/:teamId', async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const teamId = c.req.param('teamId');
+    const db = c.get('db');
+    const role = getTeamMemberRole(db, teamId, user.id);
+    if (!canManageTeam(role)) return c.json({ error: 'Permissão insuficiente' }, 403);
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = createTeamSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message || 'Dados inválidos' }, 400);
+    }
+
+    db.prepare('UPDATE teams SET name = ? WHERE id = ?').run(parsed.data.name, teamId);
+    return c.json({ ok: true, name: parsed.data.name });
+  });
+
+  app.delete('/:teamId', async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const teamId = c.req.param('teamId');
+    const db = c.get('db');
+    const bridge = c.get('bridge');
+    const role = getTeamMemberRole(db, teamId, user.id);
+    if (role !== 'owner') return c.json({ error: 'Apenas o owner pode excluir o time' }, 403);
+
+    const files = db
+      .prepare('SELECT figcraft_file_id FROM files WHERE team_id = ?')
+      .all(teamId) as Array<{ figcraft_file_id: string }>;
+
+    for (const f of files) {
+      await bridge.removeFile(f.figcraft_file_id).catch(() => {});
+    }
+
+    db.prepare('DELETE FROM teams WHERE id = ?').run(teamId);
+    return c.json({ ok: true });
+  });
+
+  app.get('/:teamId/members', (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const teamId = c.req.param('teamId');
+    const db = c.get('db');
+    const role = getTeamMemberRole(db, teamId, user.id);
+    if (!role) return c.json({ error: 'Sem acesso a este time' }, 403);
+
+    const members = db
+      .prepare(
+        `SELECT u.id, u.name, u.email, tm.role, tm.joined_at as joinedAt
+         FROM team_members tm
+         JOIN users u ON u.id = tm.user_id
+         WHERE tm.team_id = ?
+         ORDER BY CASE tm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'editor' THEN 2 WHEN 'commenter' THEN 3 ELSE 4 END, u.name ASC`
+      )
+      .all(teamId);
+
+    const invites = canManageTeam(role)
+      ? db
+          .prepare(
+            `SELECT id, token, email, role, expires_at as expiresAt, created_at as createdAt
+             FROM team_invites
+             WHERE team_id = ? AND accepted_at IS NULL AND expires_at > ?
+             ORDER BY created_at DESC`
+          )
+          .all(teamId, new Date().toISOString())
+      : [];
+
+    return c.json({ members, invites, currentUserRole: role });
+  });
+
+  app.patch('/:teamId/members/:memberId', async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const teamId = c.req.param('teamId');
+    const memberId = c.req.param('memberId');
+    const db = c.get('db');
+    const myRole = getTeamMemberRole(db, teamId, user.id);
+    if (!canManageTeam(myRole)) return c.json({ error: 'Permissão insuficiente' }, 403);
+
+    const targetRole = getTeamMemberRole(db, teamId, memberId);
+    if (!targetRole) return c.json({ error: 'Membro não encontrado' }, 404);
+    if (targetRole === 'owner') return c.json({ error: 'Não é possível alterar o papel do owner' }, 400);
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = updateMemberRoleSchema.safeParse(body);
+    if (!parsed.success) return c.json({ error: 'Papel inválido' }, 400);
+
+    db.prepare('UPDATE team_members SET role = ? WHERE team_id = ? AND user_id = ?').run(
+      parsed.data.role,
+      teamId,
+      memberId
+    );
+    await revokeUserLinksInTeam(c, teamId, memberId);
+
+    return c.json({ ok: true, role: parsed.data.role });
+  });
+
+  app.delete('/:teamId/members/:memberId', async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const teamId = c.req.param('teamId');
+    const memberId = c.req.param('memberId');
+    const db = c.get('db');
+    const myRole = getTeamMemberRole(db, teamId, user.id);
+    const targetRole = getTeamMemberRole(db, teamId, memberId);
+
+    if (!targetRole) return c.json({ error: 'Membro não encontrado' }, 404);
+    if (targetRole === 'owner') return c.json({ error: 'O owner não pode ser removido' }, 400);
+    if (memberId !== user.id && !canManageTeam(myRole)) {
+      return c.json({ error: 'Permissão insuficiente' }, 403);
+    }
+
+    await revokeUserLinksInTeam(c, teamId, memberId);
+    db.prepare('DELETE FROM team_members WHERE team_id = ? AND user_id = ?').run(teamId, memberId);
+    return c.json({ ok: true });
+  });
+
+  app.post('/:teamId/invites', async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const teamId = c.req.param('teamId');
+    const db = c.get('db');
+    const config = c.get('config');
+    const myRole = getTeamMemberRole(db, teamId, user.id);
+    if (!canManageTeam(myRole)) return c.json({ error: 'Permissão insuficiente' }, 403);
+
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = createInviteSchema.safeParse(body);
+    if (!parsed.success) return c.json({ error: 'Dados de convite inválidos' }, 400);
+
+    const id = generateId();
+    const token = generateToken(24);
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + parsed.data.expiresInDays * 24 * 60 * 60 * 1000).toISOString();
+    const email = parsed.data.email ? parsed.data.email.toLowerCase() : null;
+
+    db.prepare(
+      'INSERT INTO team_invites (id, team_id, token, email, role, created_by, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(id, teamId, token, email, parsed.data.role, user.id, expiresAt, now.toISOString());
+
+    return c.json(
+      {
+        invite: {
+          id,
+          token,
+          email,
+          role: parsed.data.role,
+          expiresAt,
+          inviteUrl: `${config.publicUrl}/?invite=${token}`,
+        },
+      },
+      201
+    );
+  });
+
+  app.delete('/:teamId/invites/:inviteId', (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const teamId = c.req.param('teamId');
+    const inviteId = c.req.param('inviteId');
+    const db = c.get('db');
+    if (!canManageTeam(getTeamMemberRole(db, teamId, user.id))) {
+      return c.json({ error: 'Permissão insuficiente' }, 403);
+    }
+
+    db.prepare('DELETE FROM team_invites WHERE id = ? AND team_id = ?').run(inviteId, teamId);
+    return c.json({ ok: true });
+  });
+
+  app.post('/invites/:token/accept', (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const token = c.req.param('token');
+    const db = c.get('db');
+    const invite = db
+      .prepare('SELECT id, team_id, email, role, expires_at, accepted_at FROM team_invites WHERE token = ?')
+      .get(token) as
+      | { id: string; team_id: string; email: string | null; role: string; expires_at: string; accepted_at: string | null }
+      | undefined;
+
+    if (!invite || invite.accepted_at || new Date(invite.expires_at).getTime() <= Date.now()) {
+      return c.json({ error: 'Convite inválido ou expirado' }, 400);
+    }
+    if (invite.email && invite.email.toLowerCase() !== user.email.toLowerCase()) {
+      return c.json({ error: 'Este convite foi emitido para outro e-mail' }, 403);
+    }
+
+    const now = new Date().toISOString();
+    const tx = db.transaction(() => {
+      db.prepare(
+        'INSERT OR IGNORE INTO team_members (team_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
+      ).run(invite.team_id, user.id, invite.role, now);
+      db.prepare('UPDATE team_invites SET accepted_by = ?, accepted_at = ? WHERE id = ?').run(
+        user.id,
+        now,
+        invite.id
+      );
+    });
+    tx();
+
+    return c.json({ ok: true, teamId: invite.team_id });
+  });
+
+  return app;
+}

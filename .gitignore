@@ -1,0 +1,12 @@
+node_modules/
+dist/
+server/dist/
+web/dist/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local
+data/
+figcraft-web/
+.DS_Store
