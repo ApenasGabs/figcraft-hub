@@ -24,10 +24,14 @@ const wsProxy = httpProxy.createProxyServer({
 });
 
 wsProxy.on('error', (err, _req, res) => {
-  console.error('[ws-proxy] error:', err.message);
-  if (res && 'writeHead' in res && !res.headersSent) {
-    res.writeHead(502, { 'Content-Type': 'text/plain' });
-    res.end('Bad Gateway');
+  process.stderr.write(`[ws-proxy] error: ${err.message}\n`);
+  if (res && 'writeHead' in res) {
+    if (!res.headersSent) {
+      res.writeHead(502, { 'Content-Type': 'text/plain' });
+      res.end('Bad Gateway');
+    }
+  } else if (res && 'destroy' in res) {
+    res.destroy();
   }
 });
 
@@ -48,18 +52,41 @@ const MIME_TYPES: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+const HASHED_ASSET_REGEX = /-[a-f0-9]{8,}\.(?:js|css|wasm\.bin)$/i;
+
+export function resolveSafeStaticPath(baseDir: string, rawRelPath: string): string | null {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawRelPath);
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\0')) return null;
+
+  const resolvedBase = path.resolve(baseDir);
+  const candidate = path.resolve(resolvedBase, decoded.replace(/^\/+/, ''));
+
+  if (candidate !== resolvedBase && !candidate.startsWith(resolvedBase + path.sep)) {
+    return null;
+  }
+  return candidate;
+}
+
 function serveStaticFile(
+  req: http.IncomingMessage,
   res: http.ServerResponse,
   baseDir: string,
   relPath: string,
   options?: { fallbackIndex?: boolean }
 ): boolean {
-  const safePath = path.normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, '');
-  let target = path.join(baseDir, safePath);
-
-  if (!target.startsWith(path.resolve(baseDir))) {
-    return false;
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { 'Content-Type': 'text/plain' });
+    res.end('Method Not Allowed');
+    return true;
   }
+
+  let target = resolveSafeStaticPath(baseDir, relPath);
+  if (!target) return false;
 
   if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
     target = path.join(target, 'index.html');
@@ -67,7 +94,7 @@ function serveStaticFile(
 
   if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
     if (options?.fallbackIndex) {
-      target = path.join(baseDir, 'index.html');
+      target = path.join(path.resolve(baseDir), 'index.html');
       if (!fs.existsSync(target)) return false;
     } else {
       return false;
@@ -77,17 +104,32 @@ function serveStaticFile(
   const ext = path.extname(target).toLowerCase();
   const isWasmBin = target.endsWith('.wasm.bin');
   const contentType = isWasmBin ? 'application/octet-stream' : MIME_TYPES[ext] || 'application/octet-stream';
-  const cacheControl =
-    isWasmBin || target.includes('/assets/') || ext === '.js' || ext === '.css'
-      ? 'public, max-age=31536000, immutable'
-      : 'no-cache';
+  const isImmutableAsset =
+    isWasmBin || target.includes(`${path.sep}assets${path.sep}`) || HASHED_ASSET_REGEX.test(path.basename(target));
+  const cacheControl = isImmutableAsset ? 'public, max-age=31536000, immutable' : 'no-cache';
 
   res.writeHead(200, {
     'Content-Type': contentType,
     'Cache-Control': cacheControl,
     'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Content-Security-Policy': "frame-ancestors 'self'",
   });
-  fs.createReadStream(target).pipe(res);
+
+  if (req.method === 'HEAD') {
+    res.end();
+    return true;
+  }
+
+  const stream = fs.createReadStream(target);
+  stream.on('error', (err) => {
+    process.stderr.write(`[static] stream error for ${target}: ${err.message}\n`);
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+    }
+    res.end();
+  });
+  stream.pipe(res);
   return true;
 }
 
@@ -109,9 +151,16 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  if (pathname === '/figcraft' || pathname.startsWith('/figcraft/')) {
-    const subPath = pathname === '/figcraft' ? 'index.html' : pathname.slice('/figcraft/'.length) || 'index.html';
-    if (serveStaticFile(res, figcraftWebDir, subPath)) {
+  if (pathname === '/figcraft') {
+    const query = rawUrl.includes('?') ? rawUrl.slice(rawUrl.indexOf('?')) : '';
+    res.writeHead(302, { Location: `/figcraft/${query}` });
+    res.end();
+    return;
+  }
+
+  if (pathname.startsWith('/figcraft/')) {
+    const subPath = pathname.slice('/figcraft/'.length) || 'index.html';
+    if (serveStaticFile(req, res, figcraftWebDir, subPath)) {
       return;
     }
     res.writeHead(404, { 'Content-Type': 'text/plain' });
@@ -119,7 +168,7 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  if (serveStaticFile(res, webDistDir, pathname === '/' ? 'index.html' : pathname.slice(1), { fallbackIndex: true })) {
+  if (serveStaticFile(req, res, webDistDir, pathname === '/' ? 'index.html' : pathname.slice(1), { fallbackIndex: true })) {
     return;
   }
 
@@ -129,8 +178,9 @@ const server = http.createServer((req, res) => {
 
 server.on('upgrade', (req, socket, head) => {
   const rawUrl = req.url || '/';
-  if (rawUrl.startsWith('/ws')) {
-    req.url = rawUrl.replace(/^\/ws/, '') || '/';
+  if (rawUrl === '/ws' || rawUrl.startsWith('/ws/') || rawUrl.startsWith('/ws?')) {
+    const rest = rawUrl.slice(3);
+    req.url = rest.startsWith('/') ? rest : `/${rest}`;
     wsProxy.ws(req, socket, head);
   } else {
     socket.destroy();
@@ -138,5 +188,5 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 server.listen(config.port, '0.0.0.0', () => {
-  console.log(`[figcraft-hub] listening on http://0.0.0.0:${config.port} (public: ${config.publicUrl})`);
+  process.stdout.write(`[figcraft-hub] listening on http://0.0.0.0:${config.port} (public: ${config.publicUrl})\n`);
 });

@@ -10,11 +10,12 @@ import {
   parseCreatedLinkOutput,
 } from '../figcraft/bridge.js';
 
-function createTestContext() {
+function createTestContext(overrides: Record<string, string> = {}) {
   const db = openDatabase(':memory:');
   const config = loadConfig({
     PUBLIC_URL: 'https://figcraft.test.local',
     INVITE_ONLY: 'false',
+    ...overrides,
   });
   const bridge = new MemoryFigcraftBridge(config.wsPublicUrl);
   const app = createApp({ db, config, bridge });
@@ -26,7 +27,7 @@ function extractCookie(res: Response): string {
   return setCookie.split(';')[0] || '';
 }
 
-test('parsers handle real figcraft-server CLI output', () => {
+test('parsers handle real figcraft-server CLI output and reject missing token', () => {
   const addOut = [
     'Added file b4a16e5d36ab31f2 (Teste Hub)',
     'New edit link 7cf3596fea1e32cd for file b4a16e5d36ab31f2:',
@@ -43,10 +44,17 @@ test('parsers handle real figcraft-server CLI output', () => {
   assert.equal(parsed.linkId, '52eb9c6d30b8ef70');
   assert.ok(parsed.joinUrl.startsWith('figcraft://join?server=wss%3A%2F%2Ffigcraft.apenasgabs.dev%2Fws%2F'));
   assert.ok(parsed.joinUrl.includes('token=9O65IohFtf9pR5T27rX5qA'));
+
+  assert.throws(() =>
+    parseCreatedLinkOutput(
+      'New view link 52eb9c6d30b8ef70 for file b4a16e5d36ab31f2:\n  figcraft://join?host=127.0.0.1:47900&file=b4a16e5d36ab31f2',
+      'wss://figcraft.apenasgabs.dev/ws/'
+    )
+  );
 });
 
-test('full auth, teams, RBAC, live session links and revocation flow', async () => {
-  const { app, bridge } = createTestContext();
+test('full auth, teams, RBAC, live session links, viewer metadata safety and revocation flow', async () => {
+  const { app, bridge, db } = createTestContext();
 
   // 1. Register first user (becomes superadmin + starter team)
   const regRes = await app.request('/api/auth/register', {
@@ -122,7 +130,6 @@ test('full auth, teams, RBAC, live session links and revocation flow', async () 
   const sess1 = (await sess1Res.json()) as { access: string; editorIframeUrl: string };
   assert.equal(sess1.access, 'edit');
   assert.ok(sess1.editorIframeUrl.startsWith('/figcraft/#join='));
-  assert.equal(bridge.links.size, 1);
   const firstLinkId = [...bridge.links.keys()][0];
   assert.equal(bridge.links.get(firstLinkId)?.revoked, false);
 
@@ -135,7 +142,8 @@ test('full auth, teams, RBAC, live session links and revocation flow', async () 
   assert.equal(patchRoleRes.status, 200);
   assert.equal(bridge.links.get(firstLinkId)?.revoked, true);
 
-  // 8. Viewer can open view-only session, but cannot create or delete files
+  // 8. Viewer opening session does NOT overwrite file updated_by
+  db.prepare('UPDATE files SET updated_by = ? WHERE id = ?').run(regBody.user.id, file.id);
   const sess2Res = await app.request(`/api/files/${file.id}/session`, {
     method: 'POST',
     headers: { Cookie: memberCookie },
@@ -143,7 +151,10 @@ test('full auth, teams, RBAC, live session links and revocation flow', async () 
   assert.equal(sess2Res.status, 200);
   const sess2 = (await sess2Res.json()) as { access: string };
   assert.equal(sess2.access, 'view');
+  const fileRow = db.prepare('SELECT updated_by FROM files WHERE id = ?').get(file.id) as { updated_by: string };
+  assert.equal(fileRow.updated_by, regBody.user.id);
 
+  // 9. Viewer cannot create or delete files
   const forbiddenCreate = await app.request(`/api/projects/${projectId}/files`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: memberCookie },
@@ -157,7 +168,14 @@ test('full auth, teams, RBAC, live session links and revocation flow', async () 
   });
   assert.equal(forbiddenDelete.status, 403);
 
-  // 9. Upload a valid .figcraft archive as owner
+  // 10. Upload valid .figcraft + reject oversized declared Content-Length (413)
+  const oversizedRes = await app.request(`/api/projects/${projectId}/files/upload`, {
+    method: 'POST',
+    headers: { Cookie: ownerCookie, 'Content-Length': String(60 * 1024 * 1024) },
+    body: 'x',
+  });
+  assert.equal(oversizedRes.status, 413);
+
   const form = new FormData();
   const archive = buildBlankFigcraftArchive('Imported');
   form.append('file', new File([Buffer.from(archive)], 'imported.figcraft', { type: 'application/zip' }));
@@ -168,4 +186,32 @@ test('full auth, teams, RBAC, live session links and revocation flow', async () 
   });
   assert.equal(uploadRes.status, 201);
   assert.equal(bridge.files.size, 2);
+});
+
+test('INVITE_ONLY blocks uninvited signups after first admin and CSRF blocks foreign origins', async () => {
+  const { app } = createTestContext({ INVITE_ONLY: 'true' });
+
+  const first = await app.request('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Admin', email: 'admin@example.com', password: 'Password123!' }),
+  });
+  assert.equal(first.status, 201);
+
+  const blocked = await app.request('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Outsider', email: 'out@example.com', password: 'Password123!' }),
+  });
+  assert.equal(blocked.status, 403);
+
+  const csrfBlocked = await app.request('/api/auth/login', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: 'https://evil.apenasgabs.dev',
+    },
+    body: JSON.stringify({ email: 'admin@example.com', password: 'Password123!' }),
+  });
+  assert.equal(csrfBlocked.status, 403);
 });

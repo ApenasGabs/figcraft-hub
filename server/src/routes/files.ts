@@ -13,6 +13,7 @@ const createFileSchema = z.object({
 });
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
+const MAX_MULTIPART_OVERHEAD_BYTES = 1 * 1024 * 1024; // 1 MB multipart overhead
 
 function isZipArchive(bytes: Uint8Array): boolean {
   return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
@@ -129,6 +130,14 @@ export function createFileRoutes() {
     const user = c.get('user');
     if (!user) return c.json({ error: 'Não autenticado' }, 401);
 
+    const contentLengthHeader = c.req.header('content-length');
+    if (contentLengthHeader) {
+      const declaredBytes = Number.parseInt(contentLengthHeader, 10);
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_UPLOAD_BYTES + MAX_MULTIPART_OVERHEAD_BYTES) {
+        return c.json({ error: 'Arquivo maior que o limite permitido (50 MB)' }, 413);
+      }
+    }
+
     const projectId = c.req.param('projectId');
     const db = c.get('db');
     const bridge = c.get('bridge');
@@ -147,7 +156,7 @@ export function createFileRoutes() {
       return c.json({ error: 'Envie um arquivo .figcraft no campo "file"' }, 400);
     }
     if (uploaded.size <= 0 || uploaded.size > MAX_UPLOAD_BYTES) {
-      return c.json({ error: 'Arquivo vazio ou maior que 50 MB' }, 400);
+      return c.json({ error: 'Arquivo vazio ou maior que 50 MB' }, 413);
     }
 
     const bytes = new Uint8Array(await uploaded.arrayBuffer());
@@ -276,11 +285,14 @@ export function createFileRoutes() {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(generateId(), row.id, row.figcraftFileId, created.linkId, user.id, access, expiresIso, now.toISOString());
 
-    db.prepare('UPDATE files SET updated_at = ?, updated_by = ? WHERE id = ?').run(
-      now.toISOString(),
-      user.id,
-      row.id
-    );
+    // Only update file's modified metadata when opened with edit capability
+    if (access === 'edit') {
+      db.prepare('UPDATE files SET updated_at = ?, updated_by = ? WHERE id = ?').run(
+        now.toISOString(),
+        user.id,
+        row.id
+      );
+    }
 
     const editorIframeUrl = `/figcraft/#join=${encodeURIComponent(created.joinUrl)}`;
 
@@ -346,7 +358,11 @@ export function createFileRoutes() {
       return c.json({ error: 'Permissão insuficiente' }, 403);
     }
 
-    await bridge.removeFile(row.figcraft_file_id).catch(() => {});
+    try {
+      await bridge.removeFile(row.figcraft_file_id);
+    } catch (err) {
+      process.stderr.write(`[files] warning removing figcraft file ${row.figcraft_file_id}: ${String(err)}\n`);
+    }
     db.prepare('DELETE FROM files WHERE id = ?').run(fileId);
     return c.json({ ok: true });
   });

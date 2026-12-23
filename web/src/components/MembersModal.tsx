@@ -5,6 +5,7 @@ import type { Team, TeamInvite, TeamMember, TeamRole } from '../types';
 
 interface Props {
   team: Team;
+  currentUserId: string;
   onClose: () => void;
 }
 
@@ -16,7 +17,7 @@ const ROLE_LABELS: Record<TeamRole, string> = {
   viewer: 'Viewer',
 };
 
-export function MembersModal({ team, onClose }: Props) {
+export function MembersModal({ team, currentUserId, onClose }: Props) {
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [invites, setInvites] = useState<TeamInvite[]>([]);
   const [myRole, setMyRole] = useState<TeamRole>(team.role);
@@ -36,8 +37,16 @@ export function MembersModal({ team, onClose }: Props) {
   }
 
   useEffect(() => {
-    load().catch((e) => setError(e.message));
+    load().catch((e) => setError(e instanceof Error ? e.message : 'Erro ao carregar membros'));
   }, [team.id]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   async function handleCreateInvite(e: FormEvent) {
     e.preventDefault();
@@ -75,18 +84,39 @@ export function MembersModal({ team, onClose }: Props) {
     }
   }
 
-  function copyText(text: string) {
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  async function handleDeleteInvite(inviteId: string) {
+    setError(null);
+    try {
+      await api.deleteInvite(team.id, inviteId);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao revogar convite');
+    }
+  }
+
+  async function copyText(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError('Não foi possível copiar automaticamente. Selecione e copie o link manualmente.');
+    }
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-xl rounded-2xl border border-zinc-800 bg-zinc-900 text-zinc-100 shadow-2xl overflow-hidden">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="members-modal-title"
+      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+    >
+      <div className="w-full max-w-xl rounded-2xl border border-zinc-800 bg-zinc-900 text-zinc-100 overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-800">
           <div>
-            <h2 className="text-base font-semibold">Membros — {team.name}</h2>
+            <h2 id="members-modal-title" className="text-base font-semibold">
+              Membros — {team.name}
+            </h2>
             <p className="text-xs text-zinc-400">
               Alterar ou remover permissões revoga imediatamente os links ao vivo do usuário.
             </p>
@@ -94,7 +124,8 @@ export function MembersModal({ team, onClose }: Props) {
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-white"
+            aria-label="Fechar modal de membros"
+            className="p-1.5 rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-white cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -118,12 +149,14 @@ export function MembersModal({ team, onClose }: Props) {
                   type="email"
                   value={inviteEmail}
                   onChange={(e) => setInviteEmail(e.target.value)}
+                  aria-label="E-mail do convidado"
                   placeholder="E-mail (opcional — deixe vazio para link livre)"
                   className="flex-1 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm focus:outline-none focus:border-indigo-500"
                 />
                 <select
                   value={inviteRole}
                   onChange={(e) => setInviteRole(e.target.value as Exclude<TeamRole, 'owner'>)}
+                  aria-label="Papel do convidado"
                   className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm focus:outline-none focus:border-indigo-500"
                 >
                   <option value="admin">Admin</option>
@@ -145,7 +178,7 @@ export function MembersModal({ team, onClose }: Props) {
                   <button
                     type="button"
                     onClick={() => copyText(lastCreatedUrl)}
-                    className="inline-flex items-center gap-1 rounded bg-emerald-600 hover:bg-emerald-500 px-2 py-1 text-white"
+                    className="inline-flex items-center gap-1 rounded bg-emerald-600 hover:bg-emerald-500 px-2 py-1 text-white cursor-pointer"
                   >
                     {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
                     {copied ? 'Copiado' : 'Copiar'}
@@ -163,14 +196,17 @@ export function MembersModal({ team, onClose }: Props) {
               {members.map((m) => (
                 <div key={m.id} className="flex items-center justify-between gap-3 px-4 py-3">
                   <div className="min-w-0">
-                    <div className="text-sm font-medium truncate">{m.name}</div>
+                    <div className="text-sm font-medium truncate">
+                      {m.name} {m.id === currentUserId && <span className="text-xs text-zinc-500">(você)</span>}
+                    </div>
                     <div className="text-xs text-zinc-400 truncate">{m.email}</div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    {canManage && m.role !== 'owner' ? (
+                    {canManage && m.role !== 'owner' && m.id !== currentUserId ? (
                       <>
                         <select
                           value={m.role}
+                          aria-label={`Papel de ${m.name}`}
                           onChange={(e) => handleRoleChange(m.id, e.target.value as Exclude<TeamRole, 'owner'>)}
                           className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs"
                         >
@@ -182,8 +218,9 @@ export function MembersModal({ team, onClose }: Props) {
                         <button
                           type="button"
                           onClick={() => handleRemove(m.id)}
+                          aria-label={`Remover ${m.name}`}
                           title="Remover membro"
-                          className="p-1.5 rounded-md text-zinc-400 hover:text-red-400 hover:bg-zinc-800"
+                          className="p-1.5 rounded-md text-zinc-400 hover:text-red-400 hover:bg-zinc-800 cursor-pointer"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -224,19 +261,18 @@ export function MembersModal({ team, onClose }: Props) {
                         <button
                           type="button"
                           onClick={() => copyText(url)}
-                          className="p-1.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-white"
+                          aria-label="Copiar link de convite"
                           title="Copiar link"
+                          className="p-1.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-white cursor-pointer"
                         >
                           <Copy className="h-3.5 w-3.5" />
                         </button>
                         <button
                           type="button"
-                          onClick={async () => {
-                            await api.deleteInvite(team.id, inv.id);
-                            await load();
-                          }}
-                          className="p-1.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-red-400"
+                          onClick={() => handleDeleteInvite(inv.id)}
+                          aria-label="Revogar convite"
                           title="Revogar convite"
+                          className="p-1.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-red-400 cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>

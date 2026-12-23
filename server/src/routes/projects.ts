@@ -125,7 +125,11 @@ export function createProjectRoutes() {
       .all(projectId) as Array<{ figcraft_file_id: string }>;
 
     for (const f of files) {
-      await bridge.removeFile(f.figcraft_file_id).catch(() => {});
+      try {
+        await bridge.removeFile(f.figcraft_file_id);
+      } catch (err) {
+        process.stderr.write(`[projects] warning removing figcraft file ${f.figcraft_file_id}: ${String(err)}\n`);
+      }
     }
 
     db.prepare('DELETE FROM projects WHERE id = ?').run(projectId);

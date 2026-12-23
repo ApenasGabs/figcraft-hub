@@ -19,6 +19,7 @@ export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [checking, setChecking] = useState(true);
   const [route, setRoute] = useState(parseRoute);
+  const [inviteNotice, setInviteNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const onPop = () => setRoute(parseRoute());
@@ -31,7 +32,11 @@ export function App() {
       .me()
       .then(async (res) => {
         if (route.inviteToken) {
-          await api.acceptInvite(route.inviteToken).catch(() => {});
+          try {
+            await api.acceptInvite(route.inviteToken);
+          } catch (err) {
+            setInviteNotice(err instanceof Error ? err.message : 'Não foi possível aceitar o convite');
+          }
           window.history.replaceState({}, '', '/');
           setRoute({ editorFileId: null, inviteToken: null });
         }
@@ -58,7 +63,8 @@ export function App() {
     return (
       <AuthPage
         inviteToken={route.inviteToken}
-        onAuthenticated={(u) => {
+        onAuthenticated={(u, notice) => {
+          if (notice) setInviteNotice(notice);
           setUser(u);
           if (route.inviteToken) {
             window.history.replaceState({}, '', '/');
@@ -76,6 +82,8 @@ export function App() {
   return (
     <DashboardPage
       user={user}
+      initialNotice={inviteNotice}
+      onDismissNotice={() => setInviteNotice(null)}
       onOpenFile={(fileId) => navigate(`/editor/${encodeURIComponent(fileId)}`)}
       onLogout={async () => {
         await api.logout();

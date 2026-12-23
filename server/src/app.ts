@@ -18,10 +18,25 @@ export type AppEnv = {
   };
 };
 
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
 export function createApp(deps: { db: Database.Database; config: HubConfig; bridge: FigcraftBridge }) {
   const app = new Hono<AppEnv>();
+  const expectedOrigin = new URL(deps.config.publicUrl).origin;
 
   app.use('*', async (c, next) => {
+    // Protect cookie-authenticated mutations against cross-subdomain CSRF
+    if (MUTATING_METHODS.has(c.req.method)) {
+      const origin = c.req.header('origin');
+      if (origin && origin !== expectedOrigin) {
+        const host = c.req.header('host');
+        const sameHostHttp = host && (origin === `http://${host}` || origin === `https://${host}`);
+        if (!sameHostHttp) {
+          return c.json({ error: 'Origem da requisição não permitida' }, 403);
+        }
+      }
+    }
+
     c.set('db', deps.db);
     c.set('config', deps.config);
     c.set('bridge', deps.bridge);
@@ -39,7 +54,7 @@ export function createApp(deps: { db: Database.Database; config: HubConfig; brid
   app.route('/api', createFileRoutes());
 
   app.onError((err, c) => {
-    console.error('[figcraft-hub]', err);
+    process.stderr.write(`[figcraft-hub] error: ${err instanceof Error ? err.stack || err.message : String(err)}\n`);
     return c.json({ error: 'Erro interno do servidor' }, 500);
   });
 

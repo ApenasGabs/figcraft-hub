@@ -3,16 +3,16 @@ FROM node:22-bookworm-slim AS builder
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ curl unzip ca-certificates && rm -rf /var/lib/apt/lists/*
 
-COPY package.json tsconfig.base.json ./
+COPY package.json package-lock.json tsconfig.base.json ./
 COPY server/package.json server/tsconfig.json ./server/
 COPY web/package.json web/tsconfig.json web/vite.config.ts web/index.html ./web/
 
-RUN npm install --include=dev
+RUN npm ci --include=dev
 
 COPY server/src ./server/src
 COPY web/src ./web/src
 
-RUN npm run typecheck && npm run build
+RUN npm run typecheck && npm run build && npm prune --omit=dev
 
 ARG FIGCRAFT_VERSION=0.21.0
 ARG TARGETARCH=amd64
@@ -54,6 +54,6 @@ RUN chmod +x /usr/local/bin/docker-entrypoint.sh && mkdir -p /data/figcraft
 EXPOSE 3000
 VOLUME ["/data"]
 
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD /usr/local/bin/figcraft-server --listen 127.0.0.1:47900 healthcheck
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD /usr/local/bin/figcraft-server --listen 127.0.0.1:47900 healthcheck && node -e "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

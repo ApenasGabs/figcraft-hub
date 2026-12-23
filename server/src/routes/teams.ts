@@ -43,10 +43,14 @@ async function revokeUserLinksInTeam(
   for (const link of active) {
     try {
       await bridge.revokeLink(link.figcraft_file_id, link.figcraft_link_id);
-    } catch {
-      // File or link may already be expired/removed on figcraft-server
+      db.prepare('UPDATE active_links SET revoked_at = ? WHERE id = ?').run(now, link.id);
+    } catch (err) {
+      const msg = String(err);
+      process.stderr.write(`[teams] warning revoking link ${link.figcraft_link_id}: ${msg}\n`);
+      if (msg.includes('not found') || msg.includes("isn't on the server")) {
+        db.prepare('UPDATE active_links SET revoked_at = ? WHERE id = ?').run(now, link.id);
+      }
     }
-    db.prepare('UPDATE active_links SET revoked_at = ? WHERE id = ?').run(now, link.id);
   }
 }
 
@@ -161,7 +165,11 @@ export function createTeamRoutes() {
       .all(teamId) as Array<{ figcraft_file_id: string }>;
 
     for (const f of files) {
-      await bridge.removeFile(f.figcraft_file_id).catch(() => {});
+      try {
+        await bridge.removeFile(f.figcraft_file_id);
+      } catch (err) {
+        process.stderr.write(`[teams] warning removing figcraft file ${f.figcraft_file_id}: ${String(err)}\n`);
+      }
     }
 
     db.prepare('DELETE FROM teams WHERE id = ?').run(teamId);
@@ -323,18 +331,28 @@ export function createTeamRoutes() {
       return c.json({ error: 'Este convite foi emitido para outro e-mail' }, 403);
     }
 
+    // Do not burn the invite if the user is already a member of this team
+    if (getTeamMemberRole(db, invite.team_id, user.id)) {
+      return c.json({ ok: true, teamId: invite.team_id, alreadyMember: true });
+    }
+
     const now = new Date().toISOString();
     const tx = db.transaction(() => {
+      const updated = db
+        .prepare('UPDATE team_invites SET accepted_by = ?, accepted_at = ? WHERE id = ? AND accepted_at IS NULL')
+        .run(user.id, now, invite.id);
+      if (updated.changes !== 1) {
+        return false;
+      }
       db.prepare(
         'INSERT OR IGNORE INTO team_members (team_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
       ).run(invite.team_id, user.id, invite.role, now);
-      db.prepare('UPDATE team_invites SET accepted_by = ?, accepted_at = ? WHERE id = ?').run(
-        user.id,
-        now,
-        invite.id
-      );
+      return true;
     });
-    tx();
+
+    if (!tx()) {
+      return c.json({ error: 'Convite já utilizado' }, 400);
+    }
 
     return c.json({ ok: true, teamId: invite.team_id });
   });

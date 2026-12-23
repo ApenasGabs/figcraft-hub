@@ -21,11 +21,13 @@ import type { DesignFile, Project, Team, User } from '../types';
 
 interface Props {
   user: User;
+  initialNotice?: string | null;
+  onDismissNotice?: () => void;
   onOpenFile: (fileId: string) => void;
   onLogout: () => void;
 }
 
-export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
+export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile, onLogout }: Props) {
   const [teams, setTeams] = useState<Team[]>([]);
   const [activeTeamId, setActiveTeamId] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -49,10 +51,17 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
   async function loadTeams(selectTeamId?: string) {
     const res = await api.listTeams();
     setTeams(res.teams);
+    if (res.teams.length === 0) {
+      setActiveTeamId(null);
+      setProjects([]);
+      setFiles([]);
+      setLoading(false);
+      return;
+    }
     if (selectTeamId) {
       setActiveTeamId(selectTeamId);
     } else if (!activeTeamId || !res.teams.some((t) => t.id === activeTeamId)) {
-      setActiveTeamId(res.teams[0]?.id || null);
+      setActiveTeamId(res.teams[0].id);
     }
   }
 
@@ -73,7 +82,10 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
   }
 
   useEffect(() => {
-    loadTeams().catch((e) => setError(e.message));
+    loadTeams().catch((e) => {
+      setError(e instanceof Error ? e.message : 'Erro ao carregar times');
+      setLoading(false);
+    });
   }, []);
 
   useEffect(() => {
@@ -166,7 +178,7 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
   }
 
   const sidebarContent = (
-    <div className="flex flex-col h-full bg-zinc-900/90 border-r border-zinc-800 w-64">
+    <div className="flex flex-col h-full bg-zinc-900 border-r border-zinc-800 w-64">
       <div className="p-4 border-b border-zinc-800 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <div className="h-8 w-8 rounded-lg bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-400">
@@ -177,7 +189,8 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
         <button
           type="button"
           onClick={() => setMobileMenuOpen(false)}
-          className="md:hidden p-1 text-zinc-400 hover:text-white"
+          aria-label="Fechar menu lateral"
+          className="md:hidden p-1 text-zinc-400 hover:text-white cursor-pointer"
         >
           <X className="h-4 w-4" />
         </button>
@@ -197,6 +210,7 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
           </button>
         </div>
         <select
+          aria-label="Selecionar time ativo"
           value={activeTeamId || ''}
           onChange={(e) => {
             setActiveTeamId(e.target.value);
@@ -204,6 +218,7 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
           }}
           className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-sm font-medium focus:outline-none focus:border-indigo-500"
         >
+          {teams.length === 0 && <option value="">Nenhum time</option>}
           {teams.map((t) => (
             <option key={t.id} value={t.id}>
               {t.name} ({t.role})
@@ -247,6 +262,7 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
               <button
                 type="button"
                 onClick={handleCreateProject}
+                aria-label="Criar novo projeto"
                 title="Novo projeto"
                 className="p-1 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
               >
@@ -289,6 +305,7 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
         <button
           type="button"
           onClick={onLogout}
+          aria-label="Sair da conta"
           title="Sair"
           className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
         >
@@ -313,12 +330,13 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
 
       {/* Main area */}
       <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <header className="h-16 border-b border-zinc-800 px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0">
+        <header className="min-h-16 border-b border-zinc-800 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="md:hidden p-2 rounded-lg text-zinc-400 hover:bg-zinc-800"
+              aria-label="Abrir menu lateral"
+              className="md:hidden p-2 rounded-lg text-zinc-400 hover:bg-zinc-800 cursor-pointer"
             >
               <Menu className="h-5 w-5" />
             </button>
@@ -327,20 +345,25 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
                 {activeProject ? activeProject.name : 'Arquivos Recentes'}
               </h1>
               <p className="text-xs text-zinc-400 truncate">
-                {activeTeam ? `${activeTeam.name} · Papel: ${activeTeam.role}` : 'Carregando...'}
+                {activeTeam
+                  ? `${activeTeam.name} · Papel: ${activeTeam.role}`
+                  : loading
+                    ? 'Carregando...'
+                    : 'Sem times ativos'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="relative hidden sm:block">
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="relative flex-1 sm:flex-none">
               <Search className="h-4 w-4 text-zinc-500 absolute left-3 top-2.5" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
+                aria-label="Buscar designs"
                 placeholder="Buscar designs..."
-                className="w-48 lg:w-64 rounded-lg border border-zinc-800 bg-zinc-900 pl-9 pr-3 py-1.5 text-sm focus:outline-none focus:border-indigo-500"
+                className="w-full sm:w-48 lg:w-64 rounded-lg border border-zinc-800 bg-zinc-900 pl-9 pr-3 py-1.5 text-sm focus:outline-none focus:border-indigo-500"
               />
             </div>
 
@@ -359,7 +382,8 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 hover:bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 transition cursor-pointer"
+                  aria-label="Importar arquivo .figcraft"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 hover:bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 transition cursor-pointer shrink-0"
                 >
                   <Upload className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">Importar</span>
@@ -367,7 +391,7 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
                 <button
                   type="button"
                   onClick={handleCreateFile}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3.5 py-2 text-xs font-medium text-white transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3.5 py-2 text-xs font-medium text-white transition cursor-pointer shrink-0"
                 >
                   <FilePlus2 className="h-3.5 w-3.5" />
                   <span>Novo design</span>
@@ -378,10 +402,19 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
         </header>
 
         <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+          {initialNotice && (
+            <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200 flex items-center justify-between">
+              <span>{initialNotice}</span>
+              <button type="button" onClick={onDismissNotice} className="text-xs underline cursor-pointer">
+                Fechar
+              </button>
+            </div>
+          )}
+
           {error && (
             <div className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300 flex items-center justify-between">
               <span>{error}</span>
-              <button type="button" onClick={() => setError(null)} className="text-xs underline">
+              <button type="button" onClick={() => setError(null)} className="text-xs underline cursor-pointer">
                 Fechar
               </button>
             </div>
@@ -389,6 +422,20 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
 
           {loading ? (
             <div className="text-sm text-zinc-400">Carregando arquivos...</div>
+          ) : !activeTeam ? (
+            <div className="rounded-2xl border border-dashed border-zinc-800 p-12 text-center max-w-md mx-auto mt-10">
+              <h2 className="text-base font-medium mb-1">Você ainda não faz parte de nenhum time</h2>
+              <p className="text-xs text-zinc-400 mb-5">
+                Crie um novo time para organizar seus projetos e arquivos FigCraft.
+              </p>
+              <button
+                type="button"
+                onClick={handleCreateTeam}
+                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-sm font-medium text-white cursor-pointer"
+              >
+                <Plus className="h-4 w-4" /> Criar meu primeiro time
+              </button>
+            </div>
           ) : filteredFiles.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-zinc-800 p-12 text-center max-w-md mx-auto mt-10">
               <div className="h-12 w-12 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-center mx-auto mb-4 text-indigo-400">
@@ -418,6 +465,7 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
                   <button
                     type="button"
                     onClick={() => onOpenFile(file.id)}
+                    aria-label={`Abrir design ${file.name}`}
                     className="h-36 bg-gradient-to-br from-zinc-900 via-zinc-900 to-indigo-950/40 flex items-center justify-center border-b border-zinc-800/80 cursor-pointer relative"
                   >
                     <Layers className="h-9 w-9 text-indigo-400/50 group-hover:text-indigo-400 group-hover:scale-110 transition" />
@@ -444,6 +492,7 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
                         <button
                           type="button"
                           onClick={() => handleRenameFile(file)}
+                          aria-label={`Renomear ${file.name}`}
                           title="Renomear"
                           className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
                         >
@@ -452,6 +501,7 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
                         <button
                           type="button"
                           onClick={() => handleDeleteFile(file)}
+                          aria-label={`Excluir ${file.name}`}
                           title="Excluir"
                           className="p-1.5 rounded-md text-zinc-400 hover:text-red-400 hover:bg-zinc-800 cursor-pointer"
                         >
@@ -470,6 +520,7 @@ export function DashboardPage({ user, onOpenFile, onLogout }: Props) {
       {showMembers && activeTeam && (
         <MembersModal
           team={activeTeam}
+          currentUserId={user.id}
           onClose={() => {
             setShowMembers(false);
             loadTeams(activeTeam.id);

@@ -8,6 +8,7 @@ import {
   deleteSession,
   generateId,
   hashPassword,
+  hashToken,
   slugify,
   verifyPassword,
 } from '../auth/service.js';
@@ -28,6 +29,15 @@ const changePasswordSchema = z.object({
   currentPassword: z.string().min(1),
   newPassword: z.string().min(8).max(128),
 });
+
+class RegisterValidationError extends Error {
+  constructor(
+    public readonly status: 400 | 403 | 409,
+    message: string
+  ) {
+    super(message);
+  }
+}
 
 export function createAuthRoutes() {
   const app = new Hono<AppEnv>();
@@ -54,52 +64,58 @@ export function createAuthRoutes() {
     const { name, password, inviteToken } = parsed.data;
     const email = parsed.data.email.toLowerCase();
 
-    const userCount = (db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number }).count;
-    const isFirstUser = userCount === 0;
-
-    let validInvite:
-      | { id: string; team_id: string; role: string; email: string | null; expires_at: string; accepted_at: string | null }
-      | undefined;
-
-    if (inviteToken) {
-      validInvite = db
-        .prepare('SELECT id, team_id, role, email, expires_at, accepted_at FROM team_invites WHERE token = ?')
-        .get(inviteToken) as typeof validInvite;
-      if (!validInvite || validInvite.accepted_at || new Date(validInvite.expires_at).getTime() <= Date.now()) {
-        return c.json({ error: 'Convite inválido ou expirado' }, 400);
-      }
-      if (validInvite.email && validInvite.email.toLowerCase() !== email) {
-        return c.json({ error: 'Este convite está vinculado a outro e-mail' }, 403);
-      }
-    } else if (config.inviteOnly && !isFirstUser) {
-      return c.json({ error: 'Cadastro aberto desabilitado. Solicite um link de convite a um administrador.' }, 403);
-    }
-
-    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
-    if (existing) {
-      return c.json({ error: 'Já existe uma conta com este e-mail' }, 409);
-    }
-
+    // Hash password outside the DB transaction to avoid holding write lock during bcrypt
+    const passwordHash = await hashPassword(password);
     const userId = generateId();
     const now = new Date().toISOString();
-    const passwordHash = await hashPassword(password);
+
+    let isFirstUser = false;
 
     const tx = db.transaction(() => {
+      const userCount = (db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number }).count;
+      isFirstUser = userCount === 0;
+
+      let validInvite:
+        | { id: string; team_id: string; role: string; email: string | null; expires_at: string; accepted_at: string | null }
+        | undefined;
+
+      if (inviteToken) {
+        validInvite = db
+          .prepare('SELECT id, team_id, role, email, expires_at, accepted_at FROM team_invites WHERE token = ?')
+          .get(inviteToken) as typeof validInvite;
+        if (!validInvite || validInvite.accepted_at || new Date(validInvite.expires_at).getTime() <= Date.now()) {
+          throw new RegisterValidationError(400, 'Convite inválido ou expirado');
+        }
+        if (validInvite.email && validInvite.email.toLowerCase() !== email) {
+          throw new RegisterValidationError(403, 'Este convite está vinculado a outro e-mail');
+        }
+      } else if (config.inviteOnly && !isFirstUser) {
+        throw new RegisterValidationError(
+          403,
+          'Cadastro aberto desabilitado. Solicite um link de convite a um administrador.'
+        );
+      }
+
+      const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+      if (existing) {
+        throw new RegisterValidationError(409, 'Já existe uma conta com este e-mail');
+      }
+
       db.prepare(
         'INSERT INTO users (id, name, email, password_hash, is_superadmin, created_at) VALUES (?, ?, ?, ?, ?, ?)'
       ).run(userId, name, email, passwordHash, isFirstUser ? 1 : 0, now);
 
       if (validInvite) {
+        const updated = db
+          .prepare('UPDATE team_invites SET accepted_by = ?, accepted_at = ? WHERE id = ? AND accepted_at IS NULL')
+          .run(userId, now, validInvite.id);
+        if (updated.changes !== 1) {
+          throw new RegisterValidationError(400, 'Convite já utilizado');
+        }
         db.prepare(
           'INSERT OR IGNORE INTO team_members (team_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
         ).run(validInvite.team_id, userId, validInvite.role, now);
-        db.prepare('UPDATE team_invites SET accepted_by = ?, accepted_at = ? WHERE id = ?').run(
-          userId,
-          now,
-          validInvite.id
-        );
       } else {
-        // Create personal starter team + project so the user lands in a ready workspace
         const teamId = generateId();
         const projectId = generateId();
         db.prepare('INSERT INTO teams (id, name, slug, created_by, created_at) VALUES (?, ?, ?, ?, ?)').run(
@@ -120,7 +136,15 @@ export function createAuthRoutes() {
         ).run(projectId, teamId, 'Primeiros Passos', 'Projeto inicial do seu workspace', userId, now, now);
       }
     });
-    tx();
+
+    try {
+      tx();
+    } catch (err) {
+      if (err instanceof RegisterValidationError) {
+        return c.json({ error: err.message }, err.status);
+      }
+      throw err;
+    }
 
     const session = createSession(db, userId, config.sessionTtlDays);
     setCookie(c, SESSION_COOKIE_NAME, session.token, {
@@ -195,11 +219,16 @@ export function createAuthRoutes() {
 
   app.post('/logout', (c) => {
     const db = c.get('db');
+    const config = c.get('config');
     const token = getCookie(c, SESSION_COOKIE_NAME);
     if (token) {
       deleteSession(db, token);
     }
-    deleteCookie(c, SESSION_COOKIE_NAME, { path: '/' });
+    deleteCookie(c, SESSION_COOKIE_NAME, {
+      path: '/',
+      sameSite: 'Lax',
+      secure: config.publicUrl.startsWith('https://'),
+    });
     return c.json({ ok: true });
   });
 
@@ -228,7 +257,13 @@ export function createAuthRoutes() {
     }
 
     const nextHash = await hashPassword(parsed.data.newPassword);
+    const currentToken = getCookie(c, SESSION_COOKIE_NAME);
+    const currentHash = currentToken ? hashToken(currentToken) : null;
+
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(nextHash, user.id);
+    if (currentHash) {
+      db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(user.id, currentHash);
+    }
     return c.json({ ok: true });
   });
 

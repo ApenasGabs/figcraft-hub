@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, ExternalLink, RefreshCw, Shield } from 'lucide-react';
 import { api } from '../api/client';
 import type { EditorSession } from '../types';
@@ -19,7 +19,7 @@ export function EditorPage({ fileId, onBack }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [iframeKey, setIframeKey] = useState(0);
 
-  async function initSession() {
+  const initSession = useCallback(async () => {
     setError(null);
     setSession(null);
     try {
@@ -29,10 +29,26 @@ export function EditorPage({ fileId, onBack }: Props) {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao abrir sessão do arquivo');
     }
-  }
+  }, [fileId]);
 
   useEffect(() => {
-    initSession();
+    let cancelled = false;
+    setError(null);
+    setSession(null);
+    api
+      .openFileSession(fileId)
+      .then((res) => {
+        if (cancelled) return;
+        setSession(res);
+        setIframeKey((k) => k + 1);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'Erro ao abrir sessão do arquivo');
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [fileId]);
 
   const badge = session ? ACCESS_BADGE[session.access] : null;
@@ -85,6 +101,7 @@ export function EditorPage({ fileId, onBack }: Props) {
           <button
             type="button"
             onClick={initSession}
+            aria-label="Reconectar sessão do editor"
             title="Reconectar sessão"
             className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
           >
@@ -101,14 +118,14 @@ export function EditorPage({ fileId, onBack }: Props) {
               <button
                 type="button"
                 onClick={onBack}
-                className="rounded-lg border border-zinc-700 px-4 py-2 text-xs hover:bg-zinc-800"
+                className="rounded-lg border border-zinc-700 px-4 py-2 text-xs hover:bg-zinc-800 cursor-pointer"
               >
                 Voltar ao Hub
               </button>
               <button
                 type="button"
                 onClick={initSession}
-                className="rounded-lg bg-indigo-600 px-4 py-2 text-xs text-white hover:bg-indigo-500"
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-xs text-white hover:bg-indigo-500 cursor-pointer"
               >
                 Tentar novamente
               </button>

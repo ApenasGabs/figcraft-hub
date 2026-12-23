@@ -44,24 +44,26 @@ export function parseAddedFileOutput(stdout: string): AddedFileResult {
 export function parseCreatedLinkOutput(stdout: string, wsPublicUrl: string): CreatedLinkResult {
   const idMatch = stdout.match(/^New (?:edit|comment|view) link ([a-f0-9]+) for file ([a-f0-9]+):/m);
   const joinMatch = stdout.match(/^\s+(figcraft:\/\/join\?\S+)/m);
-  const wsMatch = stdout.match(/^\s+(wss?:\/\/\S+)/m);
 
   if (!idMatch || !joinMatch) {
     throw new Error(`Unexpected figcraft-server links create output: ${stdout.slice(0, 300)}`);
   }
 
-  // Ensure joinUrl points to the public wss:// URL rather than internal localhost
   const rawJoin = joinMatch[1];
   const parsed = new URL(rawJoin);
   const file = parsed.searchParams.get('file') || idMatch[2];
-  const token = parsed.searchParams.get('token') || '';
+  const token = parsed.searchParams.get('token');
+  if (!token) {
+    throw new Error('figcraft-server link output did not include a token');
+  }
+
   const normalizedJoin = `figcraft://join?server=${encodeURIComponent(wsPublicUrl)}&file=${encodeURIComponent(file)}&token=${encodeURIComponent(token)}`;
   const normalizedWs = `${wsPublicUrl}?file=${encodeURIComponent(file)}&token=${encodeURIComponent(token)}`;
 
   return {
     linkId: idMatch[1],
     joinUrl: normalizedJoin,
-    wsUrl: wsMatch ? normalizedWs : normalizedWs,
+    wsUrl: normalizedWs,
   };
 }
 
@@ -93,7 +95,11 @@ export class CliFigcraftBridge implements FigcraftBridge {
       const stdout = await this.runCli(['files', 'add', tmpFile, '--name', name]);
       return parseAddedFileOutput(stdout);
     } finally {
-      await fs.unlink(tmpFile).catch(() => {});
+      try {
+        await fs.unlink(tmpFile);
+      } catch (err) {
+        process.stderr.write(`[figcraft-bridge] failed to clean temp file ${tmpFile}: ${String(err)}\n`);
+      }
     }
   }
 

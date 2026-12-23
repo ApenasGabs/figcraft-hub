@@ -5,7 +5,7 @@ import type { User } from '../types';
 
 interface Props {
   inviteToken: string | null;
-  onAuthenticated: (user: User) => void;
+  onAuthenticated: (user: User, notice?: string) => void;
 }
 
 export function AuthPage({ inviteToken, onAuthenticated }: Props) {
@@ -19,14 +19,21 @@ export function AuthPage({ inviteToken, onAuthenticated }: Props) {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    let active = true;
     api
       .authStatus()
       .then((s) => {
+        if (!active) return;
         setHasUsers(s.hasUsers);
         setInviteOnly(s.inviteOnly);
         if (!s.hasUsers) setMode('register');
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : 'Erro ao verificar status do servidor');
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   async function handleSubmit(e: FormEvent) {
@@ -38,10 +45,15 @@ export function AuthPage({ inviteToken, onAuthenticated }: Props) {
         mode === 'login'
           ? await api.login(email, password)
           : await api.register({ name, email, password, inviteToken: inviteToken || undefined });
+      let notice: string | undefined;
       if (mode === 'login' && inviteToken) {
-        await api.acceptInvite(inviteToken).catch(() => {});
+        try {
+          await api.acceptInvite(inviteToken);
+        } catch (inviteErr) {
+          notice = inviteErr instanceof Error ? inviteErr.message : 'Não foi possível aceitar o convite';
+        }
       }
-      onAuthenticated(res.user);
+      onAuthenticated(res.user, notice);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao autenticar');
     } finally {
@@ -51,7 +63,7 @@ export function AuthPage({ inviteToken, onAuthenticated }: Props) {
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
-      <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900/70 backdrop-blur p-8 shadow-2xl">
+      <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-8">
         <div className="flex items-center gap-3 mb-6">
           <div className="h-10 w-10 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-400">
             <Layers className="h-5 w-5" />
@@ -106,10 +118,13 @@ export function AuthPage({ inviteToken, onAuthenticated }: Props) {
         <form onSubmit={handleSubmit} className="space-y-4">
           {mode === 'register' && (
             <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1.5">Nome</label>
+              <label htmlFor="auth-name" className="block text-xs font-medium text-zinc-400 mb-1.5">
+                Nome
+              </label>
               <div className="relative">
                 <UserIcon className="h-4 w-4 text-zinc-500 absolute left-3 top-3" />
                 <input
+                  id="auth-name"
                   type="text"
                   required
                   minLength={2}
@@ -123,10 +138,13 @@ export function AuthPage({ inviteToken, onAuthenticated }: Props) {
           )}
 
           <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1.5">E-mail</label>
+            <label htmlFor="auth-email" className="block text-xs font-medium text-zinc-400 mb-1.5">
+              E-mail
+            </label>
             <div className="relative">
               <Mail className="h-4 w-4 text-zinc-500 absolute left-3 top-3" />
               <input
+                id="auth-email"
                 type="email"
                 required
                 value={email}
@@ -138,10 +156,13 @@ export function AuthPage({ inviteToken, onAuthenticated }: Props) {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1.5">Senha</label>
+            <label htmlFor="auth-password" className="block text-xs font-medium text-zinc-400 mb-1.5">
+              Senha
+            </label>
             <div className="relative">
               <Lock className="h-4 w-4 text-zinc-500 absolute left-3 top-3" />
               <input
+                id="auth-password"
                 type="password"
                 required
                 minLength={mode === 'register' ? 8 : 1}
