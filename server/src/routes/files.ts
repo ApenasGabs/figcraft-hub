@@ -1,0 +1,371 @@
+import { Hono } from 'hono';
+import { z } from 'zod';
+import type { AppEnv } from '../app.js';
+import {
+  canEditFiles,
+  generateId,
+  getTeamMemberRole,
+  roleToFigcraftAccess,
+} from '../auth/service.js';
+
+const createFileSchema = z.object({
+  name: z.string().trim().min(1, 'Nome do arquivo é obrigatório').max(120),
+});
+
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
+const MAX_MULTIPART_OVERHEAD_BYTES = 1 * 1024 * 1024; // 1 MB multipart overhead
+
+function isZipArchive(bytes: Uint8Array): boolean {
+  return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+}
+
+export function createFileRoutes() {
+  const app = new Hono<AppEnv>();
+
+  app.get('/teams/:teamId/files/recent', (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const teamId = c.req.param('teamId');
+    const db = c.get('db');
+    if (!getTeamMemberRole(db, teamId, user.id)) {
+      return c.json({ error: 'Sem acesso a este time' }, 403);
+    }
+
+    const files = db
+      .prepare(
+        `SELECT f.id, f.project_id as projectId, p.name as projectName, f.team_id as teamId,
+                f.name, f.created_at as createdAt, f.updated_at as updatedAt, u.name as updatedByName
+         FROM files f
+         JOIN projects p ON p.id = f.project_id
+         JOIN users u ON u.id = f.updated_by
+         WHERE f.team_id = ?
+         ORDER BY f.updated_at DESC
+         LIMIT 50`
+      )
+      .all(teamId);
+
+    return c.json({ files });
+  });
+
+  app.get('/projects/:projectId/files', (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const projectId = c.req.param('projectId');
+    const db = c.get('db');
+    const project = db.prepare('SELECT id, team_id, name FROM projects WHERE id = ?').get(projectId) as
+      | { id: string; team_id: string; name: string }
+      | undefined;
+    if (!project) return c.json({ error: 'Projeto não encontrado' }, 404);
+
+    if (!getTeamMemberRole(db, project.team_id, user.id)) {
+      return c.json({ error: 'Sem acesso a este projeto' }, 403);
+    }
+
+    const files = db
+      .prepare(
+        `SELECT f.id, f.project_id as projectId, ? as projectName, f.team_id as teamId,
+                f.name, f.created_at as createdAt, f.updated_at as updatedAt, u.name as updatedByName
+         FROM files f
+         JOIN users u ON u.id = f.updated_by
+         WHERE f.project_id = ?
+         ORDER BY f.updated_at DESC`
+      )
+      .all(project.name, projectId);
+
+    return c.json({ files });
+  });
+
+  app.post('/projects/:projectId/files', async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const projectId = c.req.param('projectId');
+    const db = c.get('db');
+    const bridge = c.get('bridge');
+    const project = db.prepare('SELECT id, team_id, name FROM projects WHERE id = ?').get(projectId) as
+      | { id: string; team_id: string; name: string }
+      | undefined;
+    if (!project) return c.json({ error: 'Projeto não encontrado' }, 404);
+
+    if (!canEditFiles(getTeamMemberRole(db, project.team_id, user.id))) {
+      return c.json({ error: 'Permissão insuficiente para criar arquivos' }, 403);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = createFileSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message || 'Dados inválidos' }, 400);
+    }
+
+    const added = await bridge.addBlankFile(parsed.data.name);
+    const id = generateId();
+    const now = new Date().toISOString();
+
+    db.prepare(
+      `INSERT INTO files (id, project_id, team_id, name, figcraft_file_id, created_by, updated_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, projectId, project.team_id, parsed.data.name, added.figcraftFileId, user.id, user.id, now, now);
+    db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, projectId);
+
+    return c.json(
+      {
+        file: {
+          id,
+          projectId,
+          projectName: project.name,
+          teamId: project.team_id,
+          name: parsed.data.name,
+          createdAt: now,
+          updatedAt: now,
+          updatedByName: user.name,
+        },
+      },
+      201
+    );
+  });
+
+  app.post('/projects/:projectId/files/upload', async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const contentLengthHeader = c.req.header('content-length');
+    if (contentLengthHeader) {
+      const declaredBytes = Number.parseInt(contentLengthHeader, 10);
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_UPLOAD_BYTES + MAX_MULTIPART_OVERHEAD_BYTES) {
+        return c.json({ error: 'Arquivo maior que o limite permitido (50 MB)' }, 413);
+      }
+    }
+
+    const projectId = c.req.param('projectId');
+    const db = c.get('db');
+    const bridge = c.get('bridge');
+    const project = db.prepare('SELECT id, team_id, name FROM projects WHERE id = ?').get(projectId) as
+      | { id: string; team_id: string; name: string }
+      | undefined;
+    if (!project) return c.json({ error: 'Projeto não encontrado' }, 404);
+
+    if (!canEditFiles(getTeamMemberRole(db, project.team_id, user.id))) {
+      return c.json({ error: 'Permissão insuficiente para importar arquivos' }, 403);
+    }
+
+    const form = await c.req.formData().catch(() => null);
+    const uploaded = form?.get('file');
+    if (!uploaded || !(uploaded instanceof File)) {
+      return c.json({ error: 'Envie um arquivo .figcraft no campo "file"' }, 400);
+    }
+    if (uploaded.size <= 0 || uploaded.size > MAX_UPLOAD_BYTES) {
+      return c.json({ error: 'Arquivo vazio ou maior que 50 MB' }, 413);
+    }
+
+    const bytes = new Uint8Array(await uploaded.arrayBuffer());
+    if (!isZipArchive(bytes)) {
+      return c.json({ error: 'Formato inválido: envie um arquivo .figcraft válido' }, 400);
+    }
+
+    const customName = form?.get('name');
+    const fileName =
+      typeof customName === 'string' && customName.trim()
+        ? customName.trim().slice(0, 120)
+        : uploaded.name.replace(/\.figcraft$/i, '').slice(0, 120) || 'Design importado';
+
+    const added = await bridge.addArchiveFile(fileName, bytes);
+    const id = generateId();
+    const now = new Date().toISOString();
+
+    db.prepare(
+      `INSERT INTO files (id, project_id, team_id, name, figcraft_file_id, created_by, updated_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, projectId, project.team_id, fileName, added.figcraftFileId, user.id, user.id, now, now);
+    db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, projectId);
+
+    return c.json(
+      {
+        file: {
+          id,
+          projectId,
+          projectName: project.name,
+          teamId: project.team_id,
+          name: fileName,
+          createdAt: now,
+          updatedAt: now,
+          updatedByName: user.name,
+        },
+      },
+      201
+    );
+  });
+
+  app.get('/files/:fileId', (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const fileId = c.req.param('fileId');
+    const db = c.get('db');
+    const row = db
+      .prepare(
+        `SELECT f.id, f.project_id as projectId, p.name as projectName, f.team_id as teamId, t.name as teamName,
+                f.name, f.created_at as createdAt, f.updated_at as updatedAt
+         FROM files f
+         JOIN projects p ON p.id = f.project_id
+         JOIN teams t ON t.id = f.team_id
+         WHERE f.id = ?`
+      )
+      .get(fileId) as
+      | {
+          id: string;
+          projectId: string;
+          projectName: string;
+          teamId: string;
+          teamName: string;
+          name: string;
+          createdAt: string;
+          updatedAt: string;
+        }
+      | undefined;
+    if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
+
+    const role = getTeamMemberRole(db, row.teamId, user.id);
+    if (!role) return c.json({ error: 'Sem acesso a este arquivo' }, 403);
+
+    return c.json({ file: row, role, access: roleToFigcraftAccess(role) });
+  });
+
+  app.post('/files/:fileId/session', async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const fileId = c.req.param('fileId');
+    const db = c.get('db');
+    const bridge = c.get('bridge');
+    const config = c.get('config');
+
+    const row = db
+      .prepare(
+        `SELECT f.id, f.project_id as projectId, p.name as projectName, f.team_id as teamId, t.name as teamName,
+                f.name, f.figcraft_file_id as figcraftFileId
+         FROM files f
+         JOIN projects p ON p.id = f.project_id
+         JOIN teams t ON t.id = f.team_id
+         WHERE f.id = ?`
+      )
+      .get(fileId) as
+      | {
+          id: string;
+          projectId: string;
+          projectName: string;
+          teamId: string;
+          teamName: string;
+          name: string;
+          figcraftFileId: string;
+        }
+      | undefined;
+
+    if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
+
+    const role = getTeamMemberRole(db, row.teamId, user.id);
+    if (!role) return c.json({ error: 'Sem acesso a este arquivo' }, 403);
+
+    const access = roleToFigcraftAccess(role);
+    const now = new Date();
+    const expiresIso = new Date(now.getTime() + config.linkTtlHours * 60 * 60 * 1000)
+      .toISOString()
+      .replace(/\.\d{3}Z$/, 'Z');
+
+    const created = await bridge.createLink({
+      figcraftFileId: row.figcraftFileId,
+      access,
+      label: `${user.email} (${role})`,
+      expiresIso,
+    });
+
+    db.prepare(
+      `INSERT INTO active_links (id, file_id, figcraft_file_id, figcraft_link_id, user_id, access, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(generateId(), row.id, row.figcraftFileId, created.linkId, user.id, access, expiresIso, now.toISOString());
+
+    // Only update file's modified metadata when opened with edit capability
+    if (access === 'edit') {
+      db.prepare('UPDATE files SET updated_at = ?, updated_by = ? WHERE id = ?').run(
+        now.toISOString(),
+        user.id,
+        row.id
+      );
+    }
+
+    const editorIframeUrl = `/figcraft/#join=${encodeURIComponent(created.joinUrl)}`;
+
+    return c.json({
+      file: {
+        id: row.id,
+        name: row.name,
+        projectId: row.projectId,
+        projectName: row.projectName,
+        teamId: row.teamId,
+        teamName: row.teamName,
+      },
+      role,
+      access,
+      expiresAt: expiresIso,
+      joinUrl: created.joinUrl,
+      editorIframeUrl,
+    });
+  });
+
+  app.patch('/files/:fileId', async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const fileId = c.req.param('fileId');
+    const db = c.get('db');
+    const row = db.prepare('SELECT id, team_id FROM files WHERE id = ?').get(fileId) as
+      | { id: string; team_id: string }
+      | undefined;
+    if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
+
+    if (!canEditFiles(getTeamMemberRole(db, row.team_id, user.id))) {
+      return c.json({ error: 'Permissão insuficiente' }, 403);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = createFileSchema.safeParse(body);
+    if (!parsed.success) return c.json({ error: 'Nome inválido' }, 400);
+
+    const now = new Date().toISOString();
+    db.prepare('UPDATE files SET name = ?, updated_at = ?, updated_by = ? WHERE id = ?').run(
+      parsed.data.name,
+      now,
+      user.id,
+      fileId
+    );
+    return c.json({ ok: true, name: parsed.data.name, updatedAt: now });
+  });
+
+  app.delete('/files/:fileId', async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const fileId = c.req.param('fileId');
+    const db = c.get('db');
+    const bridge = c.get('bridge');
+    const row = db.prepare('SELECT id, team_id, figcraft_file_id FROM files WHERE id = ?').get(fileId) as
+      | { id: string; team_id: string; figcraft_file_id: string }
+      | undefined;
+    if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
+
+    if (!canEditFiles(getTeamMemberRole(db, row.team_id, user.id))) {
+      return c.json({ error: 'Permissão insuficiente' }, 403);
+    }
+
+    try {
+      await bridge.removeFile(row.figcraft_file_id);
+    } catch (err) {
+      process.stderr.write(`[files] warning removing figcraft file ${row.figcraft_file_id}: ${String(err)}\n`);
+    }
+    db.prepare('DELETE FROM files WHERE id = ?').run(fileId);
+    return c.json({ ok: true });
+  });
+
+  return app;
+}

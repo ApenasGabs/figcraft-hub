@@ -1,0 +1,103 @@
+import type {
+  DesignFile,
+  EditorSession,
+  Project,
+  Team,
+  TeamInvite,
+  TeamMember,
+  TeamRole,
+  User,
+} from '../types';
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'include',
+    ...init,
+    headers: {
+      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(init?.headers || {}),
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || `Erro HTTP ${res.status}`);
+  }
+  return data as T;
+}
+
+export const api = {
+  authStatus: () => request<{ hasUsers: boolean; inviteOnly: boolean }>('/api/auth/status'),
+  me: () => request<{ user: User }>('/api/auth/me'),
+  login: (email: string, password: string) =>
+    request<{ user: User }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+  register: (payload: { name: string; email: string; password: string; inviteToken?: string }) =>
+    request<{ user: User }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+
+  listTeams: () => request<{ teams: Team[] }>('/api/teams'),
+  createTeam: (name: string) =>
+    request<{ team: Team }>('/api/teams', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  listMembers: (teamId: string) =>
+    request<{ members: TeamMember[]; invites: TeamInvite[]; currentUserRole: TeamRole }>(
+      `/api/teams/${teamId}/members`
+    ),
+  updateMemberRole: (teamId: string, memberId: string, role: Exclude<TeamRole, 'owner'>) =>
+    request<{ ok: boolean }>(`/api/teams/${teamId}/members/${memberId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    }),
+  removeMember: (teamId: string, memberId: string) =>
+    request<{ ok: boolean }>(`/api/teams/${teamId}/members/${memberId}`, { method: 'DELETE' }),
+  createInvite: (teamId: string, payload: { email?: string; role: Exclude<TeamRole, 'owner'> }) =>
+    request<{ invite: TeamInvite }>(`/api/teams/${teamId}/invites`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteInvite: (teamId: string, inviteId: string) =>
+    request<{ ok: boolean }>(`/api/teams/${teamId}/invites/${inviteId}`, { method: 'DELETE' }),
+  acceptInvite: (token: string) =>
+    request<{ ok: boolean; teamId: string }>(`/api/teams/invites/${token}/accept`, { method: 'POST' }),
+
+  listProjects: (teamId: string) => request<{ projects: Project[] }>(`/api/teams/${teamId}/projects`),
+  createProject: (teamId: string, name: string, description = '') =>
+    request<{ project: Project }>(`/api/teams/${teamId}/projects`, {
+      method: 'POST',
+      body: JSON.stringify({ name, description }),
+    }),
+  deleteProject: (projectId: string) =>
+    request<{ ok: boolean }>(`/api/projects/${projectId}`, { method: 'DELETE' }),
+
+  listRecentFiles: (teamId: string) => request<{ files: DesignFile[] }>(`/api/teams/${teamId}/files/recent`),
+  listProjectFiles: (projectId: string) => request<{ files: DesignFile[] }>(`/api/projects/${projectId}/files`),
+  createFile: (projectId: string, name: string) =>
+    request<{ file: DesignFile }>(`/api/projects/${projectId}/files`, {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  uploadFile: (projectId: string, file: File, name?: string) => {
+    const form = new FormData();
+    form.append('file', file);
+    if (name) form.append('name', name);
+    return request<{ file: DesignFile }>(`/api/projects/${projectId}/files/upload`, {
+      method: 'POST',
+      body: form,
+    });
+  },
+  renameFile: (fileId: string, name: string) =>
+    request<{ ok: boolean; name: string }>(`/api/files/${fileId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    }),
+  deleteFile: (fileId: string) => request<{ ok: boolean }>(`/api/files/${fileId}`, { method: 'DELETE' }),
+  openFileSession: (fileId: string) =>
+    request<EditorSession>(`/api/files/${fileId}/session`, { method: 'POST' }),
+};

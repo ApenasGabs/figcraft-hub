@@ -1,0 +1,150 @@
+import { useCallback, useEffect, useState } from 'react';
+import { ArrowLeft, ExternalLink, RefreshCw, Shield } from 'lucide-react';
+import { api } from '../api/client';
+import type { EditorSession } from '../types';
+
+interface Props {
+  fileId: string;
+  onBack: () => void;
+}
+
+const ACCESS_BADGE: Record<EditorSession['access'], { label: string; className: string }> = {
+  edit: { label: 'Edição ao vivo', className: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
+  comment: { label: 'Comentários', className: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
+  view: { label: 'Somente leitura', className: 'bg-zinc-700/40 text-zinc-300 border-zinc-600/40' },
+};
+
+export function EditorPage({ fileId, onBack }: Props) {
+  const [session, setSession] = useState<EditorSession | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [iframeKey, setIframeKey] = useState(0);
+
+  const initSession = useCallback(async () => {
+    setError(null);
+    setSession(null);
+    try {
+      const res = await api.openFileSession(fileId);
+      setSession(res);
+      setIframeKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao abrir sessão do arquivo');
+    }
+  }, [fileId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setError(null);
+    setSession(null);
+    api
+      .openFileSession(fileId)
+      .then((res) => {
+        if (cancelled) return;
+        setSession(res);
+        setIframeKey((k) => k + 1);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'Erro ao abrir sessão do arquivo');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fileId]);
+
+  const badge = session ? ACCESS_BADGE[session.access] : null;
+
+  return (
+    <div className="h-screen flex flex-col bg-zinc-950 text-zinc-100">
+      <header className="h-11 border-b border-zinc-800 bg-zinc-900 px-3 flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Hub</span>
+          </button>
+          <span className="text-zinc-700">/</span>
+          {session ? (
+            <div className="text-xs truncate">
+              <span className="text-zinc-400">{session.file.teamName}</span>
+              <span className="mx-1.5 text-zinc-600">/</span>
+              <span className="text-zinc-400">{session.file.projectName}</span>
+              <span className="mx-1.5 text-zinc-600">/</span>
+              <span className="font-semibold text-zinc-100">{session.file.name}</span>
+            </div>
+          ) : (
+            <span className="text-xs text-zinc-400">Conectando ao FigCraft...</span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {badge && (
+            <span
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${badge.className}`}
+            >
+              <Shield className="h-3 w-3" />
+              {badge.label}
+            </span>
+          )}
+          {session && (
+            <a
+              href={session.joinUrl}
+              title="Abrir no app desktop FigCraft"
+              className="hidden sm:inline-flex items-center gap-1 rounded-md border border-zinc-700 hover:bg-zinc-800 px-2 py-1 text-[11px] text-zinc-300"
+            >
+              <ExternalLink className="h-3 w-3" />
+              Desktop
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={initSession}
+            aria-label="Reconectar sessão do editor"
+            title="Reconectar sessão"
+            className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </header>
+
+      <div className="flex-1 relative bg-zinc-950">
+        {error ? (
+          <div className="h-full flex flex-col items-center justify-center p-6 text-center">
+            <p className="text-sm text-red-400 mb-4">{error}</p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={onBack}
+                className="rounded-lg border border-zinc-700 px-4 py-2 text-xs hover:bg-zinc-800 cursor-pointer"
+              >
+                Voltar ao Hub
+              </button>
+              <button
+                type="button"
+                onClick={initSession}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-xs text-white hover:bg-indigo-500 cursor-pointer"
+              >
+                Tentar novamente
+              </button>
+            </div>
+          </div>
+        ) : session ? (
+          <iframe
+            key={iframeKey}
+            src={session.editorIframeUrl}
+            title={session.file.name}
+            className="w-full h-full border-0 block"
+            allow="clipboard-read; clipboard-write"
+          />
+        ) : (
+          <div className="h-full flex items-center justify-center text-sm text-zinc-400">
+            Preparando sessão segura no FigCraft...
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

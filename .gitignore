@@ -1,0 +1,14 @@
+node_modules/
+dist/
+server/dist/
+web/dist/
+*.tsbuildinfo
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local
+data/
+figcraft-web/
+REVIEW_REPORT.md
+.DS_Store
