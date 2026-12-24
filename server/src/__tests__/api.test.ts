@@ -401,4 +401,44 @@ test('share links respect RBAC and moving files validates team ownership', async
   assert.equal(moveBody.ok, true);
   assert.equal(moveBody.projectId, project2.id);
   assert.equal(moveBody.projectName, 'MeuEstoque');
+
+  // Thumbnails: reject invalid bytes, forbid viewer upload, allow editor upload, allow viewer read, clean up on delete
+  const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+  const badThumbRes = await app.request(`/api/files/${file.id}/thumbnail`, {
+    method: 'POST',
+    headers: { Cookie: ownerCookie, 'Content-Type': 'image/png' },
+    body: Buffer.from('not-an-image'),
+  });
+  assert.equal(badThumbRes.status, 400);
+
+  const viewerUploadRes = await app.request(`/api/files/${file.id}/thumbnail`, {
+    method: 'POST',
+    headers: { Cookie: viewerCookie, 'Content-Type': 'image/png' },
+    body: pngHeader,
+  });
+  assert.equal(viewerUploadRes.status, 403);
+
+  const ownerUploadRes = await app.request(`/api/files/${file.id}/thumbnail`, {
+    method: 'POST',
+    headers: { Cookie: ownerCookie, 'Content-Type': 'image/png' },
+    body: pngHeader,
+  });
+  assert.equal(ownerUploadRes.status, 200);
+
+  const getThumbRes = await app.request(`/api/files/${file.id}/thumbnail`, {
+    headers: { Cookie: viewerCookie },
+  });
+  assert.equal(getThumbRes.status, 200);
+  assert.equal(getThumbRes.headers.get('content-type'), 'image/png');
+
+  const delRes = await app.request(`/api/files/${file.id}`, {
+    method: 'DELETE',
+    headers: { Cookie: ownerCookie },
+  });
+  assert.equal(delRes.status, 200);
+
+  const afterDelThumbRes = await app.request(`/api/files/${file.id}/thumbnail`, {
+    headers: { Cookie: ownerCookie },
+  });
+  assert.equal(afterDelThumbRes.status, 404);
 });

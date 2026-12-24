@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AppEnv } from '../app.js';
@@ -7,6 +9,31 @@ import {
   getTeamMemberRole,
   roleToFigcraftAccess,
 } from '../auth/service.js';
+
+const MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024;
+const SAFE_FILE_ID = /^[a-zA-Z0-9_-]+$/;
+
+function getThumbnailPath(dbPath: string, fileId: string): string | null {
+  if (!SAFE_FILE_ID.test(fileId)) return null;
+  return path.join(path.dirname(path.resolve(dbPath)), 'thumbnails', `${fileId}.png`);
+}
+
+function detectImageMime(buf: Buffer): 'image/png' | 'image/jpeg' | 'image/webp' | null {
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return 'image/png';
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
 
 const createFileSchema = z.object({
   name: z.string().trim().min(1, 'Nome do arquivo é obrigatório').max(120),
@@ -506,6 +533,83 @@ export function createFileRoutes() {
       process.stderr.write(`[files] warning removing figcraft file ${row.figcraft_file_id}: ${String(err)}\n`);
     }
     db.prepare('DELETE FROM files WHERE id = ?').run(fileId);
+    const thumbPath = getThumbnailPath(c.get('config').dbPath, fileId);
+    if (thumbPath) {
+      try {
+        fs.unlinkSync(thumbPath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          process.stderr.write(`[files] warning removing thumbnail ${thumbPath}: ${String(err)}\n`);
+        }
+      }
+    }
+    return c.json({ ok: true });
+  });
+
+  app.get('/files/:fileId/thumbnail', (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const fileId = c.req.param('fileId');
+    const thumbPath = getThumbnailPath(c.get('config').dbPath, fileId);
+    if (!thumbPath) return c.json({ error: 'ID inválido' }, 400);
+
+    const db = c.get('db');
+    const row = db.prepare('SELECT id, team_id FROM files WHERE id = ?').get(fileId) as
+      | { id: string; team_id: string }
+      | undefined;
+    if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
+
+    if (!getTeamMemberRole(db, row.team_id, user.id)) {
+      return c.json({ error: 'Sem acesso a este arquivo' }, 403);
+    }
+
+    if (!fs.existsSync(thumbPath)) {
+      return c.json({ error: 'Thumbnail ainda não gerada' }, 404);
+    }
+
+    const buf = fs.readFileSync(thumbPath);
+    const mime = detectImageMime(buf) || 'image/png';
+    return new Response(buf, {
+      status: 200,
+      headers: {
+        'Content-Type': mime,
+        'Cache-Control': 'private, max-age=60',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  });
+
+  app.post('/files/:fileId/thumbnail', async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const fileId = c.req.param('fileId');
+    const thumbPath = getThumbnailPath(c.get('config').dbPath, fileId);
+    if (!thumbPath) return c.json({ error: 'ID inválido' }, 400);
+
+    const db = c.get('db');
+    const row = db.prepare('SELECT id, team_id FROM files WHERE id = ?').get(fileId) as
+      | { id: string; team_id: string }
+      | undefined;
+    if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
+
+    if (!canEditFiles(getTeamMemberRole(db, row.team_id, user.id))) {
+      return c.json({ error: 'Permissão insuficiente' }, 403);
+    }
+
+    const raw = await c.req.arrayBuffer();
+    if (raw.byteLength === 0 || raw.byteLength > MAX_THUMBNAIL_BYTES) {
+      return c.json({ error: 'Thumbnail inválida ou maior que 2 MB' }, 400);
+    }
+
+    const buf = Buffer.from(raw);
+    if (!detectImageMime(buf)) {
+      return c.json({ error: 'Formato de imagem não suportado (use PNG, JPEG ou WebP)' }, 400);
+    }
+
+    fs.mkdirSync(path.dirname(thumbPath), { recursive: true });
+    fs.writeFileSync(thumbPath, buf);
     return c.json({ ok: true });
   });
 
