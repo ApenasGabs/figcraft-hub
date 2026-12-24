@@ -431,7 +431,50 @@ test('share links respect RBAC and moving files validates team ownership', async
   assert.equal(getThumbRes.status, 200);
   assert.equal(getThumbRes.headers.get('content-type'), 'image/png');
 
-  const delRes = await app.request(`/api/files/${file.id}`, {
+  // Archive & unarchive flow
+  const archRes = await app.request(`/api/files/${file.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ archived: true }),
+  });
+  assert.equal(archRes.status, 200);
+
+  const recentAfterArch = (await (
+    await app.request(`/api/teams/${teamId}/files/recent`, { headers: { Cookie: ownerCookie } })
+  ).json()) as { files: Array<{ id: string }> };
+  assert.equal(recentAfterArch.files.some((f) => f.id === file.id), false);
+
+  const archivedList = (await (
+    await app.request(`/api/teams/${teamId}/files/archived`, { headers: { Cookie: ownerCookie } })
+  ).json()) as { files: Array<{ id: string }> };
+  assert.equal(archivedList.files.some((f) => f.id === file.id), true);
+
+  await app.request(`/api/files/${file.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ archived: false }),
+  });
+
+  // Soft delete -> Trash -> Restore -> Permanent delete
+  const softDelRes = await app.request(`/api/files/${file.id}`, {
+    method: 'DELETE',
+    headers: { Cookie: ownerCookie },
+  });
+  assert.equal(softDelRes.status, 200);
+  assert.equal(((await softDelRes.json()) as { trashed: boolean }).trashed, true);
+
+  const trashList = (await (
+    await app.request(`/api/teams/${teamId}/files/trash`, { headers: { Cookie: ownerCookie } })
+  ).json()) as { files: Array<{ id: string }> };
+  assert.equal(trashList.files.some((f) => f.id === file.id), true);
+
+  const restoreRes = await app.request(`/api/files/${file.id}/restore`, {
+    method: 'POST',
+    headers: { Cookie: ownerCookie },
+  });
+  assert.equal(restoreRes.status, 200);
+
+  const delRes = await app.request(`/api/files/${file.id}?permanent=true`, {
     method: 'DELETE',
     headers: { Cookie: ownerCookie },
   });

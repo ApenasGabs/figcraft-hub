@@ -43,9 +43,10 @@ const updateFileSchema = z
   .object({
     name: z.string().trim().min(1, 'Nome do arquivo é obrigatório').max(120).optional(),
     projectId: z.string().trim().min(1, 'Projeto inválido').optional(),
+    archived: z.boolean().optional(),
   })
-  .refine((data) => data.name !== undefined || data.projectId !== undefined, {
-    message: 'Informe ao menos nome ou projeto para atualizar',
+  .refine((data) => data.name !== undefined || data.projectId !== undefined || data.archived !== undefined, {
+    message: 'Informe ao menos nome, projeto ou arquivamento para atualizar',
   });
 
 const shareFileSchema = z.object({
@@ -82,13 +83,66 @@ export function createFileRoutes() {
     const files = db
       .prepare(
         `SELECT f.id, f.project_id as projectId, p.name as projectName, f.team_id as teamId,
-                f.name, f.created_at as createdAt, f.updated_at as updatedAt, u.name as updatedByName
+                f.name, f.created_at as createdAt, f.updated_at as updatedAt,
+                f.archived_at as archivedAt, f.deleted_at as deletedAt, u.name as updatedByName
          FROM files f
          JOIN projects p ON p.id = f.project_id
          JOIN users u ON u.id = f.updated_by
-         WHERE f.team_id = ?
+         WHERE f.team_id = ? AND f.archived_at IS NULL AND f.deleted_at IS NULL
          ORDER BY f.updated_at DESC
          LIMIT 50`
+      )
+      .all(teamId);
+
+    return c.json({ files });
+  });
+
+  app.get('/teams/:teamId/files/archived', (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const teamId = c.req.param('teamId');
+    const db = c.get('db');
+    if (!getTeamMemberRole(db, teamId, user.id)) {
+      return c.json({ error: 'Sem acesso a este time' }, 403);
+    }
+
+    const files = db
+      .prepare(
+        `SELECT f.id, f.project_id as projectId, p.name as projectName, f.team_id as teamId,
+                f.name, f.created_at as createdAt, f.updated_at as updatedAt,
+                f.archived_at as archivedAt, f.deleted_at as deletedAt, u.name as updatedByName
+         FROM files f
+         JOIN projects p ON p.id = f.project_id
+         JOIN users u ON u.id = f.updated_by
+         WHERE f.team_id = ? AND f.archived_at IS NOT NULL AND f.deleted_at IS NULL
+         ORDER BY f.archived_at DESC`
+      )
+      .all(teamId);
+
+    return c.json({ files });
+  });
+
+  app.get('/teams/:teamId/files/trash', (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const teamId = c.req.param('teamId');
+    const db = c.get('db');
+    if (!getTeamMemberRole(db, teamId, user.id)) {
+      return c.json({ error: 'Sem acesso a este time' }, 403);
+    }
+
+    const files = db
+      .prepare(
+        `SELECT f.id, f.project_id as projectId, p.name as projectName, f.team_id as teamId,
+                f.name, f.created_at as createdAt, f.updated_at as updatedAt,
+                f.archived_at as archivedAt, f.deleted_at as deletedAt, u.name as updatedByName
+         FROM files f
+         JOIN projects p ON p.id = f.project_id
+         JOIN users u ON u.id = f.updated_by
+         WHERE f.team_id = ? AND f.deleted_at IS NOT NULL
+         ORDER BY f.deleted_at DESC`
       )
       .all(teamId);
 
@@ -113,10 +167,11 @@ export function createFileRoutes() {
     const files = db
       .prepare(
         `SELECT f.id, f.project_id as projectId, ? as projectName, f.team_id as teamId,
-                f.name, f.created_at as createdAt, f.updated_at as updatedAt, u.name as updatedByName
+                f.name, f.created_at as createdAt, f.updated_at as updatedAt,
+                f.archived_at as archivedAt, f.deleted_at as deletedAt, u.name as updatedByName
          FROM files f
          JOIN users u ON u.id = f.updated_by
-         WHERE f.project_id = ?
+         WHERE f.project_id = ? AND f.archived_at IS NULL AND f.deleted_at IS NULL
          ORDER BY f.updated_at DESC`
       )
       .all(project.name, projectId);
@@ -291,7 +346,7 @@ export function createFileRoutes() {
     const row = db
       .prepare(
         `SELECT f.id, f.project_id as projectId, p.name as projectName, f.team_id as teamId, t.name as teamName,
-                f.name, f.figcraft_file_id as figcraftFileId
+                f.name, f.figcraft_file_id as figcraftFileId, f.deleted_at as deletedAt
          FROM files f
          JOIN projects p ON p.id = f.project_id
          JOIN teams t ON t.id = f.team_id
@@ -306,10 +361,11 @@ export function createFileRoutes() {
           teamName: string;
           name: string;
           figcraftFileId: string;
+          deletedAt: string | null;
         }
       | undefined;
 
-    if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
+    if (!row || row.deletedAt) return c.json({ error: 'Arquivo não encontrado ou na lixeira' }, 404);
 
     const role = getTeamMemberRole(db, row.teamId, user.id);
     if (!role) return c.json({ error: 'Sem acesso a este arquivo' }, 403);
@@ -455,9 +511,12 @@ export function createFileRoutes() {
     const fileId = c.req.param('fileId');
     const db = c.get('db');
     const row = db
-      .prepare('SELECT id, team_id, project_id, name FROM files WHERE id = ?')
-      .get(fileId) as { id: string; team_id: string; project_id: string; name: string } | undefined;
+      .prepare('SELECT id, team_id, project_id, name, archived_at, deleted_at FROM files WHERE id = ?')
+      .get(fileId) as
+      | { id: string; team_id: string; project_id: string; name: string; archived_at: string | null; deleted_at: string | null }
+      | undefined;
     if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
+    if (row.deleted_at) return c.json({ error: 'Restaure o arquivo da lixeira antes de editá-lo' }, 400);
 
     if (!canEditFiles(getTeamMemberRole(db, row.team_id, user.id))) {
       return c.json({ error: 'Permissão insuficiente' }, 403);
@@ -491,13 +550,11 @@ export function createFileRoutes() {
     }
 
     const now = new Date().toISOString();
-    db.prepare('UPDATE files SET name = ?, project_id = ?, updated_at = ?, updated_by = ? WHERE id = ?').run(
-      nextName,
-      nextProjectId,
-      now,
-      user.id,
-      fileId
-    );
+    const nextArchivedAt =
+      parsed.data.archived === undefined ? row.archived_at : parsed.data.archived ? now : null;
+    db.prepare(
+      'UPDATE files SET name = ?, project_id = ?, archived_at = ?, updated_at = ?, updated_by = ? WHERE id = ?'
+    ).run(nextName, nextProjectId, nextArchivedAt, now, user.id, fileId);
     if (nextProjectId !== row.project_id) {
       db.prepare('UPDATE projects SET updated_at = ? WHERE id IN (?, ?)').run(now, row.project_id, nextProjectId);
     }
@@ -507,8 +564,69 @@ export function createFileRoutes() {
       name: nextName,
       projectId: nextProjectId,
       projectName: nextProjectName,
+      archivedAt: nextArchivedAt,
       updatedAt: now,
     });
+  });
+
+  app.post('/files/:fileId/restore', (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const fileId = c.req.param('fileId');
+    const db = c.get('db');
+    const row = db.prepare('SELECT id, team_id, deleted_at FROM files WHERE id = ?').get(fileId) as
+      | { id: string; team_id: string; deleted_at: string | null }
+      | undefined;
+    if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
+    if (!canEditFiles(getTeamMemberRole(db, row.team_id, user.id))) {
+      return c.json({ error: 'Permissão insuficiente' }, 403);
+    }
+
+    const now = new Date().toISOString();
+    db.prepare('UPDATE files SET deleted_at = NULL, updated_at = ?, updated_by = ? WHERE id = ?').run(
+      now,
+      user.id,
+      fileId
+    );
+    return c.json({ ok: true });
+  });
+
+  app.delete('/teams/:teamId/files/trash', async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const teamId = c.req.param('teamId');
+    const db = c.get('db');
+    const bridge = c.get('bridge');
+    if (!canEditFiles(getTeamMemberRole(db, teamId, user.id))) {
+      return c.json({ error: 'Permissão insuficiente' }, 403);
+    }
+
+    const trashed = db
+      .prepare('SELECT id, figcraft_file_id FROM files WHERE team_id = ? AND deleted_at IS NOT NULL')
+      .all(teamId) as Array<{ id: string; figcraft_file_id: string }>;
+
+    for (const item of trashed) {
+      try {
+        await bridge.removeFile(item.figcraft_file_id);
+      } catch (err) {
+        process.stderr.write(`[files] warning removing figcraft file ${item.figcraft_file_id}: ${String(err)}\n`);
+      }
+      const thumbPath = getThumbnailPath(c.get('config').dbPath, item.id);
+      if (thumbPath) {
+        try {
+          fs.unlinkSync(thumbPath);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+            process.stderr.write(`[files] warning removing thumbnail ${thumbPath}: ${String(err)}\n`);
+          }
+        }
+      }
+    }
+
+    db.prepare('DELETE FROM files WHERE team_id = ? AND deleted_at IS NOT NULL').run(teamId);
+    return c.json({ ok: true, deletedCount: trashed.length });
   });
 
   app.delete('/files/:fileId', async (c) => {
@@ -516,15 +634,39 @@ export function createFileRoutes() {
     if (!user) return c.json({ error: 'Não autenticado' }, 401);
 
     const fileId = c.req.param('fileId');
+    const permanent = c.req.query('permanent') === 'true';
     const db = c.get('db');
     const bridge = c.get('bridge');
-    const row = db.prepare('SELECT id, team_id, figcraft_file_id FROM files WHERE id = ?').get(fileId) as
-      | { id: string; team_id: string; figcraft_file_id: string }
+    const row = db.prepare('SELECT id, team_id, figcraft_file_id, deleted_at FROM files WHERE id = ?').get(fileId) as
+      | { id: string; team_id: string; figcraft_file_id: string; deleted_at: string | null }
       | undefined;
     if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
 
     if (!canEditFiles(getTeamMemberRole(db, row.team_id, user.id))) {
       return c.json({ error: 'Permissão insuficiente' }, 403);
+    }
+
+    const now = new Date().toISOString();
+
+    if (!permanent && !row.deleted_at) {
+      const links = db
+        .prepare('SELECT figcraft_link_id FROM active_links WHERE file_id = ? AND revoked_at IS NULL')
+        .all(fileId) as Array<{ figcraft_link_id: string }>;
+      for (const link of links) {
+        try {
+          await bridge.revokeLink(row.figcraft_file_id, link.figcraft_link_id);
+        } catch {
+          // Ignore already-expired links during soft delete
+        }
+      }
+      db.prepare('UPDATE active_links SET revoked_at = ? WHERE file_id = ? AND revoked_at IS NULL').run(now, fileId);
+      db.prepare('UPDATE files SET deleted_at = ?, updated_at = ?, updated_by = ? WHERE id = ?').run(
+        now,
+        now,
+        user.id,
+        fileId
+      );
+      return c.json({ ok: true, trashed: true });
     }
 
     try {
@@ -543,7 +685,7 @@ export function createFileRoutes() {
         }
       }
     }
-    return c.json({ ok: true });
+    return c.json({ ok: true, trashed: false });
   });
 
   app.get('/files/:fileId/thumbnail', (c) => {

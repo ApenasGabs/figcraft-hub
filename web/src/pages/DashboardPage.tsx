@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Archive,
+  ArchiveRestore,
   ArrowUpDown,
   Clock,
   FilePlus2,
@@ -13,6 +16,7 @@ import {
   Menu,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Share2,
   Trash2,
@@ -40,6 +44,12 @@ const lastProjectKey = (teamId: string) => `figcraft_hub_last_project_${teamId}`
 
 type SortMode = 'recent' | 'oldest' | 'name-asc' | 'name-desc' | 'project';
 type ViewMode = 'grid' | 'list';
+type SectionSelection = 'recent' | 'archived' | 'trash' | string;
+
+type ConfirmAction =
+  | { kind: 'trash'; file: DesignFile }
+  | { kind: 'delete-permanent'; file: DesignFile }
+  | { kind: 'empty-trash'; count: number };
 
 function FileThumbnail({ file, compact = false }: { file: DesignFile; compact?: boolean }) {
   const [failed, setFailed] = useState(false);
@@ -92,7 +102,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
   const [teams, setTeams] = useState<Team[]>([]);
   const [activeTeamId, setActiveTeamId] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [activeProjectId, setActiveProjectId] = useState<string | 'recent'>('recent');
+  const [activeProjectId, setActiveProjectId] = useState<SectionSelection>('recent');
   const [files, setFiles] = useState<DesignFile[]>([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
@@ -102,6 +112,8 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
   const [moveTargetProjectId, setMoveTargetProjectId] = useState('');
   const [movingBusy, setMovingBusy] = useState(false);
   const [moveError, setMoveError] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sortMode, setSortMode] = useState<SortMode>(() => {
     const saved = readStorage(SORT_KEY);
@@ -112,9 +124,10 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeTeam = useMemo(() => teams.find((t) => t.id === activeTeamId) || null, [teams, activeTeamId]);
+  const isVirtualSection = activeProjectId === 'recent' || activeProjectId === 'archived' || activeProjectId === 'trash';
   const activeProject = useMemo(
-    () => (activeProjectId === 'recent' ? null : projects.find((p) => p.id === activeProjectId) || null),
-    [projects, activeProjectId]
+    () => (isVirtualSection ? null : projects.find((p) => p.id === activeProjectId) || null),
+    [projects, activeProjectId, isVirtualSection]
   );
 
   const canEdit = activeTeam ? ['owner', 'admin', 'editor'].includes(activeTeam.role) : false;
@@ -127,16 +140,19 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
         : 'view';
 
   useEffect(() => {
-    if (!movingFile) return;
+    if (!movingFile && !confirmAction) return;
     function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !movingBusy) {
+      if (e.key !== 'Escape') return;
+      if (confirmAction && !confirmBusy) {
+        setConfirmAction(null);
+      } else if (movingFile && !movingBusy) {
         setMovingFile(null);
         setMoveError(null);
       }
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [movingFile, movingBusy]);
+  }, [movingFile, movingBusy, confirmAction, confirmBusy]);
 
   async function loadTeams(selectTeamId?: string) {
     const res = await api.listTeams();
@@ -167,14 +183,15 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
     }
   }
 
-  async function loadTeamContent(teamId: string, projectSelection: string | 'recent') {
+  async function loadTeamContent(teamId: string, projectSelection: SectionSelection) {
     setLoading(true);
     try {
       const projRes = await api.listProjects(teamId);
       setProjects(projRes.projects);
 
       let effectiveSelection = projectSelection;
-      if (effectiveSelection !== 'recent' && !projRes.projects.some((p) => p.id === effectiveSelection)) {
+      const isSpecial = effectiveSelection === 'recent' || effectiveSelection === 'archived' || effectiveSelection === 'trash';
+      if (!isSpecial && !projRes.projects.some((p) => p.id === effectiveSelection)) {
         effectiveSelection = 'recent';
         setActiveProjectId('recent');
         writeStorage(lastProjectKey(teamId), 'recent');
@@ -183,7 +200,11 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
       const filesRes =
         effectiveSelection === 'recent'
           ? await api.listRecentFiles(teamId)
-          : await api.listProjectFiles(effectiveSelection);
+          : effectiveSelection === 'archived'
+            ? await api.listArchivedFiles(teamId)
+            : effectiveSelection === 'trash'
+              ? await api.listTrashFiles(teamId)
+              : await api.listProjectFiles(effectiveSelection);
       setFiles(filesRes.files);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao carregar workspace');
@@ -282,7 +303,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
   }
 
   async function handleCreateFile() {
-    const targetProjectId = activeProjectId === 'recent' ? projects[0]?.id : activeProjectId;
+    const targetProjectId = isVirtualSection ? projects[0]?.id : activeProjectId;
     if (!targetProjectId) {
       setError('Crie um projeto antes de criar um design.');
       return;
@@ -299,7 +320,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
 
   async function handleUploadFile(file: File | undefined) {
     if (!file || !activeTeamId) return;
-    const targetProjectId = activeProjectId === 'recent' ? projects[0]?.id : activeProjectId;
+    const targetProjectId = isVirtualSection ? projects[0]?.id : activeProjectId;
     if (!targetProjectId) {
       setError('Crie um projeto antes de importar um arquivo.');
       return;
@@ -323,14 +344,137 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
     }
   }
 
-  async function handleDeleteFile(file: DesignFile) {
-    if (!window.confirm(`Excluir "${file.name}" permanentemente?`)) return;
+  async function handleArchiveToggle(file: DesignFile) {
+    if (!activeTeamId) return;
     try {
-      await api.deleteFile(file.id);
-      if (activeTeamId) await loadTeamContent(activeTeamId, activeProjectId);
+      await api.archiveFile(file.id, !file.archivedAt);
+      await loadTeamContent(activeTeamId, activeProjectId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao excluir');
+      setError(err instanceof Error ? err.message : 'Erro ao atualizar arquivamento');
     }
+  }
+
+  async function handleRestoreFile(file: DesignFile) {
+    if (!activeTeamId) return;
+    try {
+      await api.restoreFile(file.id);
+      await loadTeamContent(activeTeamId, activeProjectId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao restaurar design');
+    }
+  }
+
+  async function executeConfirmAction() {
+    if (!confirmAction || !activeTeamId) return;
+    setConfirmBusy(true);
+    try {
+      if (confirmAction.kind === 'trash') {
+        await api.deleteFile(confirmAction.file.id, false);
+      } else if (confirmAction.kind === 'delete-permanent') {
+        await api.deleteFile(confirmAction.file.id, true);
+      } else {
+        await api.emptyTrash(activeTeamId);
+      }
+      setConfirmAction(null);
+      await loadTeamContent(activeTeamId, activeProjectId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao processar exclusão');
+      setConfirmAction(null);
+    } finally {
+      setConfirmBusy(false);
+    }
+  }
+
+  function renderFileActions(file: DesignFile, compact: boolean) {
+    const pad = compact ? 'p-2' : 'p-1.5';
+    const icon = compact ? 'h-4 w-4' : 'h-3.5 w-3.5';
+
+    if (activeProjectId === 'trash') {
+      if (!canEdit) return null;
+      return (
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => handleRestoreFile(file)}
+            aria-label={`Restaurar ${file.name}`}
+            title="Restaurar"
+            className={`${pad} rounded-md text-emerald-400 hover:text-emerald-300 hover:bg-zinc-800 cursor-pointer`}
+          >
+            <RotateCcw className={icon} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmAction({ kind: 'delete-permanent', file })}
+            aria-label={`Excluir ${file.name} permanentemente`}
+            title="Excluir permanentemente"
+            className={`${pad} rounded-md text-zinc-400 hover:text-red-400 hover:bg-zinc-800 cursor-pointer`}
+          >
+            <Trash2 className={icon} />
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex items-center gap-1 shrink-0">
+        <button
+          type="button"
+          onClick={() => setSharingFile(file)}
+          aria-label={`Compartilhar ${file.name}`}
+          title="Compartilhar"
+          className={`${pad} rounded-md text-zinc-400 hover:text-indigo-300 hover:bg-zinc-800 cursor-pointer`}
+        >
+          <Share2 className={icon} />
+        </button>
+        {canEdit && projects.length > 1 && (
+          <button
+            type="button"
+            onClick={() => {
+              const fallbackTarget = projects.find((p) => p.id !== file.projectId)?.id || file.projectId;
+              setMoveTargetProjectId(fallbackTarget);
+              setMoveError(null);
+              setMovingFile(file);
+            }}
+            aria-label={`Mover ${file.name} para outro projeto`}
+            title="Mover para projeto"
+            className={`${pad} rounded-md text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer`}
+          >
+            <FolderInput className={icon} />
+          </button>
+        )}
+        {canEdit && (
+          <>
+            <button
+              type="button"
+              onClick={() => handleArchiveToggle(file)}
+              aria-label={file.archivedAt ? `Desarquivar ${file.name}` : `Arquivar ${file.name}`}
+              title={file.archivedAt ? 'Desarquivar' : 'Arquivar'}
+              className={`${pad} rounded-md text-zinc-400 hover:text-amber-300 hover:bg-zinc-800 cursor-pointer`}
+            >
+              {file.archivedAt ? <ArchiveRestore className={icon} /> : <Archive className={icon} />}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleRenameFile(file)}
+              aria-label={`Renomear ${file.name}`}
+              title="Renomear"
+              className={`${pad} rounded-md text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer`}
+            >
+              <Pencil className={icon} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmAction({ kind: 'trash', file })}
+              aria-label={`Mover ${file.name} para a lixeira`}
+              title="Mover para Lixeira"
+              className={`${pad} rounded-md text-zinc-400 hover:text-red-400 hover:bg-zinc-800 cursor-pointer`}
+            >
+              <Trash2 className={icon} />
+            </button>
+          </>
+        )}
+      </div>
+    );
   }
 
   const sidebarContent = (
@@ -392,21 +536,53 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
 
       {/* Navigation & projects */}
       <div className="flex-1 overflow-y-auto p-3 space-y-4">
-        <button
-          type="button"
-          onClick={() => {
-            selectProject('recent');
-            setMobileMenuOpen(false);
-          }}
-          className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition cursor-pointer ${
-            activeProjectId === 'recent'
-              ? 'bg-indigo-500/15 text-indigo-300 font-medium'
-              : 'text-zinc-300 hover:bg-zinc-800/70'
-          }`}
-        >
-          <Clock className="h-4 w-4" />
-          <span>Recentes</span>
-        </button>
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={() => {
+              selectProject('recent');
+              setMobileMenuOpen(false);
+            }}
+            className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition cursor-pointer ${
+              activeProjectId === 'recent'
+                ? 'bg-indigo-500/15 text-indigo-300 font-medium'
+                : 'text-zinc-300 hover:bg-zinc-800/70'
+            }`}
+          >
+            <Clock className="h-4 w-4" />
+            <span>Recentes</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              selectProject('archived');
+              setMobileMenuOpen(false);
+            }}
+            className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition cursor-pointer ${
+              activeProjectId === 'archived'
+                ? 'bg-indigo-500/15 text-indigo-300 font-medium'
+                : 'text-zinc-300 hover:bg-zinc-800/70'
+            }`}
+          >
+            <Archive className="h-4 w-4" />
+            <span>Arquivados</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              selectProject('trash');
+              setMobileMenuOpen(false);
+            }}
+            className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition cursor-pointer ${
+              activeProjectId === 'trash'
+                ? 'bg-indigo-500/15 text-indigo-300 font-medium'
+                : 'text-zinc-300 hover:bg-zinc-800/70'
+            }`}
+          >
+            <Trash2 className="h-4 w-4" />
+            <span>Lixeira</span>
+          </button>
+        </div>
 
         <div>
           <div className="flex items-center justify-between px-2 mb-2">
@@ -495,7 +671,13 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
             </button>
             <div className="min-w-0">
               <h1 className="text-base font-semibold truncate">
-                {activeProject ? activeProject.name : 'Arquivos Recentes'}
+                {activeProject
+                  ? activeProject.name
+                  : activeProjectId === 'archived'
+                    ? 'Designs Arquivados'
+                    : activeProjectId === 'trash'
+                      ? 'Lixeira'
+                      : 'Arquivos Recentes'}
               </h1>
               <p className="text-xs text-zinc-400 truncate">
                 {activeTeam
@@ -563,7 +745,17 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
               </button>
             </div>
 
-            {canEdit && (
+            {canEdit && activeProjectId === 'trash' && files.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setConfirmAction({ kind: 'empty-trash', count: files.length })}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 px-3 py-2 text-xs font-medium text-red-300 transition cursor-pointer shrink-0"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Esvaziar lixeira</span>
+              </button>
+            )}
+            {canEdit && activeProjectId !== 'trash' && (
               <>
                 <input
                   ref={fileInputRef}
@@ -635,13 +827,29 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
           ) : filteredFiles.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-zinc-800 p-12 text-center max-w-md mx-auto mt-10">
               <div className="h-12 w-12 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-center mx-auto mb-4 text-indigo-400">
-                <Layers className="h-6 w-6" />
+                {activeProjectId === 'trash' ? (
+                  <Trash2 className="h-6 w-6" />
+                ) : activeProjectId === 'archived' ? (
+                  <Archive className="h-6 w-6" />
+                ) : (
+                  <Layers className="h-6 w-6" />
+                )}
               </div>
-              <h2 className="text-base font-medium mb-1">Nenhum design ainda</h2>
+              <h2 className="text-base font-medium mb-1">
+                {activeProjectId === 'trash'
+                  ? 'A lixeira está vazia'
+                  : activeProjectId === 'archived'
+                    ? 'Nenhum design arquivado'
+                    : 'Nenhum design ainda'}
+              </h2>
               <p className="text-xs text-zinc-400 mb-5">
-                Crie um novo arquivo FigCraft ou importe um `.figcraft` existente para começar a colaborar.
+                {activeProjectId === 'trash'
+                  ? 'Designs excluídos ficam aqui até serem restaurados ou removidos permanentemente.'
+                  : activeProjectId === 'archived'
+                    ? 'Arquive designs que você quer guardar sem apagar nem poluir os projetos ativos.'
+                    : 'Crie um novo arquivo FigCraft ou importe um `.figcraft` existente para começar a colaborar.'}
               </p>
-              {canEdit && (
+              {canEdit && activeProjectId !== 'trash' && activeProjectId !== 'archived' && (
                 <button
                   type="button"
                   onClick={handleCreateFile}
@@ -660,9 +868,12 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
                 >
                   <button
                     type="button"
+                    disabled={activeProjectId === 'trash'}
                     onClick={() => onOpenFile(file.id)}
-                    aria-label={`Abrir design ${file.name}`}
-                    className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                    aria-label={activeProjectId === 'trash' ? `${file.name} (na lixeira)` : `Abrir design ${file.name}`}
+                    className={`flex items-center gap-3 min-w-0 flex-1 text-left ${
+                      activeProjectId === 'trash' ? 'cursor-default opacity-75' : 'cursor-pointer'
+                    }`}
                   >
                     <div className="h-12 w-16 rounded-lg bg-gradient-to-br from-zinc-900 via-zinc-900 to-indigo-950/40 border border-zinc-800 overflow-hidden flex items-center justify-center shrink-0">
                       <FileThumbnail file={file} compact />
@@ -682,55 +893,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
                       </div>
                     </div>
                   </button>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setSharingFile(file)}
-                      aria-label={`Compartilhar ${file.name}`}
-                      title="Compartilhar"
-                      className="p-2 rounded-md text-zinc-400 hover:text-indigo-300 hover:bg-zinc-800 cursor-pointer"
-                    >
-                      <Share2 className="h-4 w-4" />
-                    </button>
-                    {canEdit && projects.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const fallbackTarget = projects.find((p) => p.id !== file.projectId)?.id || file.projectId;
-                          setMoveTargetProjectId(fallbackTarget);
-                          setMoveError(null);
-                          setMovingFile(file);
-                        }}
-                        aria-label={`Mover ${file.name} para outro projeto`}
-                        title="Mover para projeto"
-                        className="p-2 rounded-md text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
-                      >
-                        <FolderInput className="h-4 w-4" />
-                      </button>
-                    )}
-                    {canEdit && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => handleRenameFile(file)}
-                          aria-label={`Renomear ${file.name}`}
-                          title="Renomear"
-                          className="p-2 rounded-md text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteFile(file)}
-                          aria-label={`Excluir ${file.name}`}
-                          title="Excluir"
-                          className="p-2 rounded-md text-zinc-400 hover:text-red-400 hover:bg-zinc-800 cursor-pointer"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </>
-                    )}
-                  </div>
+                  {renderFileActions(file, true)}
                 </div>
               ))}
             </div>
@@ -743,9 +906,12 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
                 >
                   <button
                     type="button"
+                    disabled={activeProjectId === 'trash'}
                     onClick={() => onOpenFile(file.id)}
-                    aria-label={`Abrir design ${file.name}`}
-                    className="h-40 bg-gradient-to-br from-zinc-900 via-zinc-900 to-indigo-950/40 flex items-center justify-center border-b border-zinc-800/80 cursor-pointer relative overflow-hidden"
+                    aria-label={activeProjectId === 'trash' ? `${file.name} (na lixeira)` : `Abrir design ${file.name}`}
+                    className={`h-40 bg-gradient-to-br from-zinc-900 via-zinc-900 to-indigo-950/40 flex items-center justify-center border-b border-zinc-800/80 relative overflow-hidden ${
+                      activeProjectId === 'trash' ? 'cursor-default opacity-75' : 'cursor-pointer'
+                    }`}
                   >
                     <FileThumbnail file={file} />
                     <span className="absolute bottom-2 right-2 rounded bg-zinc-950/85 px-2 py-0.5 text-xs text-zinc-300 border border-zinc-800">
@@ -755,9 +921,12 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
                   <div className="p-3.5 flex items-start justify-between gap-2">
                     <button
                       type="button"
+                      disabled={activeProjectId === 'trash'}
                       onClick={() => onOpenFile(file.id)}
                       title={file.name}
-                      className="min-w-0 flex-1 text-left cursor-pointer"
+                      className={`min-w-0 flex-1 text-left ${
+                        activeProjectId === 'trash' ? 'cursor-default' : 'cursor-pointer'
+                      }`}
                     >
                       <div className="text-sm font-medium break-words group-hover:text-indigo-300 transition">
                         {file.name}
@@ -767,55 +936,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
                         {file.updatedByName ? ` · ${file.updatedByName}` : ''}
                       </div>
                     </button>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setSharingFile(file)}
-                        aria-label={`Compartilhar ${file.name}`}
-                        title="Compartilhar"
-                        className="p-1.5 rounded-md text-zinc-400 hover:text-indigo-300 hover:bg-zinc-800 cursor-pointer"
-                      >
-                        <Share2 className="h-3.5 w-3.5" />
-                      </button>
-                      {canEdit && projects.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const fallbackTarget = projects.find((p) => p.id !== file.projectId)?.id || file.projectId;
-                            setMoveTargetProjectId(fallbackTarget);
-                            setMoveError(null);
-                            setMovingFile(file);
-                          }}
-                          aria-label={`Mover ${file.name} para outro projeto`}
-                          title="Mover para projeto"
-                          className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
-                        >
-                          <FolderInput className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                      {canEdit && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleRenameFile(file)}
-                            aria-label={`Renomear ${file.name}`}
-                            title="Renomear"
-                            className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteFile(file)}
-                            aria-label={`Excluir ${file.name}`}
-                            title="Excluir"
-                            className="p-1.5 rounded-md text-zinc-400 hover:text-red-400 hover:bg-zinc-800 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </>
-                      )}
-                    </div>
+                    {renderFileActions(file, false)}
                   </div>
                 </div>
               ))}
@@ -932,6 +1053,86 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
                 className="rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer"
               >
                 {movingBusy ? 'Movendo...' : 'Mover'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmAction && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => {
+            if (!confirmBusy) setConfirmAction(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="confirm-action-title"
+            className="w-full max-w-sm rounded-2xl border border-zinc-700/80 bg-zinc-900 p-5 text-zinc-100 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="h-9 w-9 rounded-lg bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-400 shrink-0">
+                  <AlertTriangle className="h-4 w-4" />
+                </div>
+                <h2 id="confirm-action-title" className="text-sm font-semibold">
+                  {confirmAction.kind === 'trash'
+                    ? 'Mover para a Lixeira?'
+                    : confirmAction.kind === 'delete-permanent'
+                      ? 'Excluir permanentemente?'
+                      : 'Esvaziar a Lixeira?'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => setConfirmAction(null)}
+                aria-label="Fechar confirmação"
+                className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-zinc-300 leading-relaxed break-words">
+              {confirmAction.kind === 'trash' ? (
+                <>
+                  O design <span className="font-semibold text-white">{confirmAction.file.name}</span> será movido para a Lixeira e seus links ativos serão revogados. Você poderá restaurá-lo depois.
+                </>
+              ) : confirmAction.kind === 'delete-permanent' ? (
+                <>
+                  O design <span className="font-semibold text-white">{confirmAction.file.name}</span> será apagado permanentemente do servidor. Essa ação não pode ser desfeita.
+                </>
+              ) : (
+                <>
+                  Todos os <span className="font-semibold text-white">{confirmAction.count}</span> designs na Lixeira serão apagados permanentemente. Essa ação não pode ser desfeita.
+                </>
+              )}
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => setConfirmAction(null)}
+                className="rounded-lg border border-zinc-700 hover:bg-zinc-800 px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={executeConfirmAction}
+                className="rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer"
+              >
+                {confirmBusy
+                  ? 'Processando...'
+                  : confirmAction.kind === 'trash'
+                    ? 'Mover para Lixeira'
+                    : confirmAction.kind === 'delete-permanent'
+                      ? 'Excluir para sempre'
+                      : 'Esvaziar lixeira'}
               </button>
             </div>
           </div>

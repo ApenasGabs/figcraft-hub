@@ -85,7 +85,9 @@ function migrate(db: Database.Database): void {
       created_by TEXT NOT NULL REFERENCES users(id),
       updated_by TEXT NOT NULL REFERENCES users(id),
       created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      archived_at TEXT,
+      deleted_at TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_files_project ON files(project_id);
     CREATE INDEX IF NOT EXISTS idx_files_team ON files(team_id);
@@ -103,4 +105,13 @@ function migrate(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_active_links_user_file ON active_links(user_id, file_id);
   `);
+
+  const fileColumns = db.prepare('PRAGMA table_info(files)').all() as Array<{ name: string }>;
+  const colNames = new Set(fileColumns.map((c) => c.name));
+  if (!colNames.has('archived_at')) {
+    db.exec('ALTER TABLE files ADD COLUMN archived_at TEXT');
+  }
+  if (!colNames.has('deleted_at')) {
+    db.exec('ALTER TABLE files ADD COLUMN deleted_at TEXT');
+  }
 }
