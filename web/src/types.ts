@@ -55,6 +55,8 @@ export interface DesignFile {
   name: string;
   createdAt: string;
   updatedAt: string;
+  archivedAt?: string | null;
+  deletedAt?: string | null;
   updatedByName?: string;
 }
 

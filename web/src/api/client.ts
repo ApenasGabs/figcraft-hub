@@ -78,6 +78,8 @@ export const api = {
     request<{ ok: boolean }>(`/api/projects/${projectId}`, { method: 'DELETE' }),
 
   listRecentFiles: (teamId: string) => request<{ files: DesignFile[] }>(`/api/teams/${teamId}/files/recent`),
+  listArchivedFiles: (teamId: string) => request<{ files: DesignFile[] }>(`/api/teams/${teamId}/files/archived`),
+  listTrashFiles: (teamId: string) => request<{ files: DesignFile[] }>(`/api/teams/${teamId}/files/trash`),
   listProjectFiles: (projectId: string) => request<{ files: DesignFile[] }>(`/api/projects/${projectId}/files`),
   createFile: (projectId: string, name: string) =>
     request<{ file: DesignFile }>(`/api/projects/${projectId}/files`, {
@@ -103,12 +105,26 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ projectId }),
     }),
+  archiveFile: (fileId: string, archived: boolean) =>
+    request<{ ok: boolean; archivedAt: string | null }>(`/api/files/${fileId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ archived }),
+    }),
+  restoreFile: (fileId: string) =>
+    request<{ ok: boolean }>(`/api/files/${fileId}/restore`, { method: 'POST' }),
   shareFile: (fileId: string, payload: { access: 'view' | 'comment' | 'edit'; expiresInHours: number }) =>
     request<ShareLinkResponse>(`/api/files/${fileId}/share`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  deleteFile: (fileId: string) => request<{ ok: boolean }>(`/api/files/${fileId}`, { method: 'DELETE' }),
+  deleteFile: (fileId: string, permanent = false) =>
+    request<{ ok: boolean; trashed?: boolean }>(`/api/files/${fileId}${permanent ? '?permanent=true' : ''}`, {
+      method: 'DELETE',
+    }),
+  emptyTrash: (teamId: string) =>
+    request<{ ok: boolean; deletedCount: number }>(`/api/teams/${teamId}/files/trash`, {
+      method: 'DELETE',
+    }),
   openFileSession: (fileId: string) =>
     request<EditorSession>(`/api/files/${fileId}/session`, { method: 'POST' }),
 };
