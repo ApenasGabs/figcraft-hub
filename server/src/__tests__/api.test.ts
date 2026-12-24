@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { strFromU8, unzipSync } from 'fflate';
 import { createApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { openDatabase } from '../db/index.js';
@@ -26,6 +27,23 @@ function extractCookie(res: Response): string {
   const setCookie = res.headers.get('set-cookie') || '';
   return setCookie.split(';')[0] || '';
 }
+
+test('buildBlankFigcraftArchive includes all required FigCraft v1 fields', () => {
+  const bytes = buildBlankFigcraftArchive('Meu Novo Design');
+  const entries = unzipSync(bytes);
+  assert.ok(entries['document.json']);
+  const doc = JSON.parse(strFromU8(entries['document.json'])) as Record<string, unknown>;
+  assert.equal(doc.format, 'figcraft');
+  assert.equal(doc.version, 1);
+  assert.equal(doc.name, 'Meu Novo Design');
+  assert.equal(doc.next_id, 2);
+  assert.equal(doc.current_page, 1);
+  assert.ok(Array.isArray(doc.pages));
+  assert.ok(Array.isArray(doc.styles));
+  assert.ok(Array.isArray(doc.document_colors));
+  assert.ok(Array.isArray(doc.comments));
+  assert.deepEqual(doc.variables, { collections: [], variables: [] });
+});
 
 test('parsers handle real figcraft-server CLI output and reject missing token', () => {
   const addOut = [

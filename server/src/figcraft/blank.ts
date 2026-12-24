@@ -25,6 +25,12 @@ export function buildBlankFigcraftArchive(name: string): Uint8Array {
         height: 0.0,
       },
     },
+    next_id: 2,
+    styles: [],
+    variables: { collections: [], variables: [] },
+    current_page: 1,
+    document_colors: [],
+    comments: [],
   };
 
   return zipSync({
