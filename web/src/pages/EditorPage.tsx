@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ExternalLink, RefreshCw, Shield } from 'lucide-react';
+import { ArrowLeft, ExternalLink, RefreshCw, Share2, Shield } from 'lucide-react';
 import { api } from '../api/client';
+import { ShareFileModal } from '../components/ShareFileModal';
 import type { EditorSession } from '../types';
 
 interface Props {
@@ -29,6 +30,7 @@ export function EditorPage({ fileId, userName, onBack }: Props) {
   const [iframeKey, setIframeKey] = useState(0);
   const [useFallbackHash, setUseFallbackHash] = useState(false);
   const [joining, setJoining] = useState(false);
+  const [showShare, setShowShare] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const joinedSessionRef = useRef<string | null>(null);
 
@@ -151,6 +153,18 @@ export function EditorPage({ fileId, userName, onBack }: Props) {
             </span>
           )}
           {session && (
+            <button
+              type="button"
+              onClick={() => setShowShare(true)}
+              aria-label="Compartilhar link do design"
+              title="Compartilhar"
+              className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 hover:bg-indigo-500 px-2 sm:px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
+            >
+              <Share2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
+              <span className="hidden sm:inline">Compartilhar</span>
+            </button>
+          )}
+          {session && (
             <a
               href={session.joinUrl}
               title="Abrir no app desktop FigCraft"
@@ -209,6 +223,14 @@ export function EditorPage({ fileId, userName, onBack }: Props) {
           </div>
         )}
       </div>
+      {showShare && session && (
+        <ShareFileModal
+          fileId={session.file.id}
+          fileName={session.file.name}
+          maxAccess={session.access}
+          onClose={() => setShowShare(false)}
+        />
+      )}
     </div>
   );
 }

@@ -12,6 +12,26 @@ const createFileSchema = z.object({
   name: z.string().trim().min(1, 'Nome do arquivo é obrigatório').max(120),
 });
 
+const updateFileSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Nome do arquivo é obrigatório').max(120).optional(),
+    projectId: z.string().trim().min(1, 'Projeto inválido').optional(),
+  })
+  .refine((data) => data.name !== undefined || data.projectId !== undefined, {
+    message: 'Informe ao menos nome ou projeto para atualizar',
+  });
+
+const shareFileSchema = z.object({
+  access: z.enum(['view', 'comment', 'edit']).default('view'),
+  expiresInHours: z.number().int().min(1).max(720).default(168),
+});
+
+const ACCESS_RANK: Record<'view' | 'comment' | 'edit', number> = {
+  view: 1,
+  comment: 2,
+  edit: 3,
+};
+
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
 const MAX_MULTIPART_OVERHEAD_BYTES = 1 * 1024 * 1024; // 1 MB multipart overhead
 
@@ -313,15 +333,103 @@ export function createFileRoutes() {
     });
   });
 
+  app.post('/files/:fileId/share', async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const fileId = c.req.param('fileId');
+    const db = c.get('db');
+    const bridge = c.get('bridge');
+    const config = c.get('config');
+
+    const row = db
+      .prepare(
+        `SELECT f.id, f.project_id as projectId, f.team_id as teamId, f.name, f.figcraft_file_id as figcraftFileId
+         FROM files f
+         WHERE f.id = ?`
+      )
+      .get(fileId) as
+      | {
+          id: string;
+          projectId: string;
+          teamId: string;
+          name: string;
+          figcraftFileId: string;
+        }
+      | undefined;
+
+    if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
+
+    const role = getTeamMemberRole(db, row.teamId, user.id);
+    if (!role) return c.json({ error: 'Sem acesso a este arquivo' }, 403);
+
+    const rawBody = (await c.req.text()).trim();
+    let body: unknown = {};
+    if (rawBody.length > 0) {
+      try {
+        body = JSON.parse(rawBody);
+      } catch {
+        return c.json({ error: 'JSON inválido' }, 400);
+      }
+    }
+    const parsed = shareFileSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message || 'Parâmetros de compartilhamento inválidos' }, 400);
+    }
+
+    const maxAccess = roleToFigcraftAccess(role);
+    if (ACCESS_RANK[parsed.data.access] > ACCESS_RANK[maxAccess]) {
+      return c.json({ error: 'Permissão insuficiente para gerar link com este nível de acesso' }, 403);
+    }
+
+    const now = new Date();
+    const expiresIso = new Date(now.getTime() + parsed.data.expiresInHours * 60 * 60 * 1000)
+      .toISOString()
+      .replace(/\.\d{3}Z$/, 'Z');
+
+    const created = await bridge.createLink({
+      figcraftFileId: row.figcraftFileId,
+      access: parsed.data.access,
+      label: `share:${user.email} (${parsed.data.access})`,
+      expiresIso,
+    });
+
+    db.prepare(
+      `INSERT INTO active_links (id, file_id, figcraft_file_id, figcraft_link_id, user_id, access, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      generateId(),
+      row.id,
+      row.figcraftFileId,
+      created.linkId,
+      user.id,
+      parsed.data.access,
+      expiresIso,
+      now.toISOString()
+    );
+
+    const baseUrl = config.publicUrl.replace(/\/+$/, '');
+    const hubUrl = `${baseUrl}/files/${row.id}`;
+    const shareUrl = `${baseUrl}/figcraft/#join=${encodeURIComponent(created.joinUrl)}`;
+
+    return c.json({
+      hubUrl,
+      shareUrl,
+      joinUrl: created.joinUrl,
+      access: parsed.data.access,
+      expiresAt: expiresIso,
+    });
+  });
+
   app.patch('/files/:fileId', async (c) => {
     const user = c.get('user');
     if (!user) return c.json({ error: 'Não autenticado' }, 401);
 
     const fileId = c.req.param('fileId');
     const db = c.get('db');
-    const row = db.prepare('SELECT id, team_id FROM files WHERE id = ?').get(fileId) as
-      | { id: string; team_id: string }
-      | undefined;
+    const row = db
+      .prepare('SELECT id, team_id, project_id, name FROM files WHERE id = ?')
+      .get(fileId) as { id: string; team_id: string; project_id: string; name: string } | undefined;
     if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
 
     if (!canEditFiles(getTeamMemberRole(db, row.team_id, user.id))) {
@@ -329,17 +437,51 @@ export function createFileRoutes() {
     }
 
     const body = await c.req.json().catch(() => null);
-    const parsed = createFileSchema.safeParse(body);
-    if (!parsed.success) return c.json({ error: 'Nome inválido' }, 400);
+    const parsed = updateFileSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message || 'Dados inválidos' }, 400);
+    }
+
+    const nextName = parsed.data.name ?? row.name;
+    let nextProjectId = row.project_id;
+    let nextProjectName: string | undefined;
+
+    if (parsed.data.projectId && parsed.data.projectId !== row.project_id) {
+      const targetProject = db
+        .prepare('SELECT id, team_id, name FROM projects WHERE id = ?')
+        .get(parsed.data.projectId) as { id: string; team_id: string; name: string } | undefined;
+      if (!targetProject) return c.json({ error: 'Projeto de destino não encontrado' }, 404);
+      if (targetProject.team_id !== row.team_id) {
+        return c.json({ error: 'O projeto de destino deve pertencer ao mesmo time' }, 400);
+      }
+      nextProjectId = targetProject.id;
+      nextProjectName = targetProject.name;
+    } else {
+      const currentProject = db
+        .prepare('SELECT name FROM projects WHERE id = ?')
+        .get(row.project_id) as { name: string } | undefined;
+      nextProjectName = currentProject?.name;
+    }
 
     const now = new Date().toISOString();
-    db.prepare('UPDATE files SET name = ?, updated_at = ?, updated_by = ? WHERE id = ?').run(
-      parsed.data.name,
+    db.prepare('UPDATE files SET name = ?, project_id = ?, updated_at = ?, updated_by = ? WHERE id = ?').run(
+      nextName,
+      nextProjectId,
       now,
       user.id,
       fileId
     );
-    return c.json({ ok: true, name: parsed.data.name, updatedAt: now });
+    if (nextProjectId !== row.project_id) {
+      db.prepare('UPDATE projects SET updated_at = ? WHERE id IN (?, ?)').run(now, row.project_id, nextProjectId);
+    }
+
+    return c.json({
+      ok: true,
+      name: nextName,
+      projectId: nextProjectId,
+      projectName: nextProjectName,
+      updatedAt: now,
+    });
   });
 
   app.delete('/files/:fileId', async (c) => {
