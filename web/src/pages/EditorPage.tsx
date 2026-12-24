@@ -41,7 +41,7 @@ export function EditorPage({ fileId, userName, onBack }: Props) {
   const [handMode, setHandMode] = useState<boolean>(isCompactViewport);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const joinedSessionRef = useRef<string | null>(null);
-  const fitTimerRef = useRef<number | null>(null);
+  const fitTimersRef = useRef<number[]>([]);
 
   const runCommand = useCallback(async (command: string, params?: Record<string, unknown>) => {
     const win = iframeRef.current?.contentWindow as FigcraftWindow | null;
@@ -54,17 +54,17 @@ export function EditorPage({ fileId, userName, onBack }: Props) {
     }
   }, []);
 
-  const clearFitTimer = useCallback(() => {
-    if (fitTimerRef.current !== null) {
-      window.clearTimeout(fitTimerRef.current);
-      fitTimerRef.current = null;
+  const clearFitTimers = useCallback(() => {
+    for (const id of fitTimersRef.current) {
+      window.clearTimeout(id);
     }
+    fitTimersRef.current = [];
   }, []);
 
-  useEffect(() => clearFitTimer, [clearFitTimer]);
+  useEffect(() => clearFitTimers, [clearFitTimers]);
 
   const initSession = useCallback(async () => {
-    clearFitTimer();
+    clearFitTimers();
     setError(null);
     setSession(null);
     setUseFallbackHash(false);
@@ -77,11 +77,11 @@ export function EditorPage({ fileId, userName, onBack }: Props) {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao abrir sessão do arquivo');
     }
-  }, [fileId, clearFitTimer]);
+  }, [fileId, clearFitTimers]);
 
   useEffect(() => {
     let cancelled = false;
-    clearFitTimer();
+    clearFitTimers();
     setError(null);
     setSession(null);
     setUseFallbackHash(false);
@@ -101,7 +101,7 @@ export function EditorPage({ fileId, userName, onBack }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [fileId, clearFitTimer]);
+  }, [fileId, clearFitTimers]);
 
   const handleToggleHand = useCallback(async () => {
     const next = !handMode;
@@ -128,9 +128,13 @@ export function EditorPage({ fileId, userName, onBack }: Props) {
         const win = iframeRef.current?.contentWindow as FigcraftWindow | null;
         if (win?.figcraft?.execute) {
           try {
+            // Define o nome antes de entrar: collab.join aceita apenas { link | code }
+            // (passar `name` diretamente fazia o comando falhar e cair no fallback #join= que abre o modal)
+            if (userName.trim()) {
+              await runCommand('pref.userName', { name: userName.trim() });
+            }
             await win.figcraft.execute('collab.join', {
               link: session.joinUrl,
-              name: userName,
             });
             joinedSessionRef.current = session.joinUrl;
             const compact = isCompactViewport();
@@ -140,16 +144,17 @@ export function EditorPage({ fileId, userName, onBack }: Props) {
               if (!cancelled) setHandMode(handOk);
             }
             await runCommand('view.zoomFit');
-            // Re-enquadra após a primeira sincronização de frames/layout
-            clearFitTimer();
-            fitTimerRef.current = window.setTimeout(() => {
-              fitTimerRef.current = null;
-              if (!cancelled) void runCommand('view.zoomFit');
-            }, 600);
+            // Re-enquadra após a primeira sincronização de frames/layout da sessão ao vivo
+            clearFitTimers();
+            fitTimersRef.current = [600, 1800].map((delay) =>
+              window.setTimeout(() => {
+                if (!cancelled) void runCommand('view.zoomFit');
+              }, delay)
+            );
             if (!cancelled) setJoining(false);
             return;
-          } catch {
-            // Fallback to #join= if direct control call fails
+          } catch (err) {
+            console.warn('[figcraft-hub] collab.join falhou, usando fallback #join=', err);
             break;
           }
         }
@@ -168,7 +173,7 @@ export function EditorPage({ fileId, userName, onBack }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [session, userName, useFallbackHash, runCommand, clearFitTimer]);
+  }, [session, userName, useFallbackHash, runCommand, clearFitTimers]);
 
   const badge = session ? ACCESS_BADGE[session.access] : null;
   const iframeSrc = session ? (useFallbackHash ? session.editorIframeUrl : '/figcraft/?control') : '';
