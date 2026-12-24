@@ -10,8 +10,31 @@ interface Props {
   onBack: () => void;
 }
 
+interface FigcraftScreenshotResult {
+  data?: Uint8Array | ArrayBuffer | string;
+  format?: string;
+}
+
 interface FigcraftControlApi {
   execute: (command: string, params?: Record<string, unknown>) => Promise<unknown>;
+  screenshot?: () => Promise<FigcraftScreenshotResult | Uint8Array | ArrayBuffer | string>;
+}
+
+function decodeScreenshotBytes(raw: unknown): Uint8Array | null {
+  const payload =
+    raw && typeof raw === 'object' && 'data' in raw ? (raw as FigcraftScreenshotResult).data : raw;
+  if (payload instanceof Uint8Array) return payload;
+  if (payload instanceof ArrayBuffer) return new Uint8Array(payload);
+  if (typeof payload === 'string' && payload.length > 0) {
+    const base64 = payload.includes(',') ? payload.split(',')[1] : payload;
+    const binary = window.atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  }
+  return null;
 }
 
 interface FigcraftWindow extends Window {
@@ -151,6 +174,28 @@ export function EditorPage({ fileId, userName, onBack }: Props) {
                 if (!cancelled) void runCommand('view.zoomFit');
               }, delay)
             );
+            if (session.access !== 'view') {
+              const thumbTimer = window.setTimeout(async () => {
+                if (cancelled) return;
+                try {
+                  const shot = await win.figcraft?.screenshot?.();
+                  const bytes = decodeScreenshotBytes(shot);
+                  if (!bytes || bytes.byteLength === 0 || cancelled) return;
+                  const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], {
+                    type: 'image/png',
+                  });
+                  await fetch(`/api/files/${encodeURIComponent(fileId)}/thumbnail`, {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: { 'Content-Type': 'image/png' },
+                    body: blob,
+                  });
+                } catch {
+                  // Thumbnail capture is best-effort and never blocks editing
+                }
+              }, 2200);
+              fitTimersRef.current.push(thumbTimer);
+            }
             if (!cancelled) setJoining(false);
             return;
           } catch (err) {

@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpDown,
   Clock,
   FilePlus2,
   FolderInput,
   FolderKanban,
   FolderPlus,
+  LayoutGrid,
   Layers,
+  List,
   LogOut,
   Menu,
   Pencil,
@@ -31,7 +34,43 @@ interface Props {
 }
 
 const LAST_TEAM_KEY = 'figcraft_hub_last_team';
+const SORT_KEY = 'figcraft_hub_sort_mode';
+const VIEW_MODE_KEY = 'figcraft_hub_view_mode';
 const lastProjectKey = (teamId: string) => `figcraft_hub_last_project_${teamId}`;
+
+type SortMode = 'recent' | 'oldest' | 'name-asc' | 'name-desc' | 'project';
+type ViewMode = 'grid' | 'list';
+
+function FileThumbnail({ file, compact = false }: { file: DesignFile; compact?: boolean }) {
+  const [failed, setFailed] = useState(false);
+  const src = `/api/files/${encodeURIComponent(file.id)}/thumbnail?v=${encodeURIComponent(file.updatedAt)}`;
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (failed) {
+    return (
+      <Layers
+        className={
+          compact
+            ? 'h-5 w-5 text-indigo-400/60 shrink-0'
+            : 'h-9 w-9 text-indigo-400/50 group-hover:text-indigo-400 group-hover:scale-110 transition'
+        }
+      />
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={`Prévia de ${file.name}`}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className="h-full w-full object-cover object-top"
+    />
+  );
+}
 
 function readStorage(key: string): string | null {
   try {
@@ -64,6 +103,11 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
   const [movingBusy, setMovingBusy] = useState(false);
   const [moveError, setMoveError] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sortMode, setSortMode] = useState<SortMode>(() => {
+    const saved = readStorage(SORT_KEY);
+    return saved === 'oldest' || saved === 'name-asc' || saved === 'name-desc' || saved === 'project' ? saved : 'recent';
+  });
+  const [viewMode, setViewMode] = useState<ViewMode>(() => (readStorage(VIEW_MODE_KEY) === 'list' ? 'list' : 'grid'));
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -163,9 +207,39 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
 
   const filteredFiles = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return files;
-    return files.filter((f) => f.name.toLowerCase().includes(q) || f.projectName.toLowerCase().includes(q));
-  }, [files, search]);
+    const list = q
+      ? files.filter((f) => f.name.toLowerCase().includes(q) || f.projectName.toLowerCase().includes(q))
+      : [...files];
+
+    list.sort((a, b) => {
+      if (sortMode === 'oldest') {
+        return new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime();
+      }
+      if (sortMode === 'name-asc') {
+        return a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' });
+      }
+      if (sortMode === 'name-desc') {
+        return b.name.localeCompare(a.name, 'pt-BR', { sensitivity: 'base' });
+      }
+      if (sortMode === 'project') {
+        const projCmp = a.projectName.localeCompare(b.projectName, 'pt-BR', { sensitivity: 'base' });
+        if (projCmp !== 0) return projCmp;
+      }
+      return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+    });
+
+    return list;
+  }, [files, search, sortMode]);
+
+  function changeSortMode(next: SortMode) {
+    setSortMode(next);
+    writeStorage(SORT_KEY, next);
+  }
+
+  function changeViewMode(next: ViewMode) {
+    setViewMode(next);
+    writeStorage(VIEW_MODE_KEY, next);
+  }
 
   function selectTeam(teamId: string) {
     writeStorage(LAST_TEAM_KEY, teamId);
@@ -433,8 +507,8 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
             </div>
           </div>
 
-          <div className="flex items-center gap-2 w-full sm:w-auto">
-            <div className="relative flex-1 sm:flex-none">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <div className="relative flex-1 min-w-40 sm:flex-none">
               <Search className="h-4 w-4 text-zinc-500 absolute left-3 top-2.5" />
               <input
                 type="text"
@@ -442,8 +516,51 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
                 onChange={(e) => setSearch(e.target.value)}
                 aria-label="Buscar designs"
                 placeholder="Buscar designs..."
-                className="w-full sm:w-48 lg:w-64 rounded-lg border border-zinc-800 bg-zinc-900 pl-9 pr-3 py-1.5 text-sm focus:outline-none focus:border-indigo-500"
+                className="w-full sm:w-44 lg:w-56 rounded-lg border border-zinc-800 bg-zinc-900 pl-9 pr-3 py-1.5 text-sm focus:outline-none focus:border-indigo-500"
               />
+            </div>
+
+            <div className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs">
+              <ArrowUpDown className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
+              <select
+                aria-label="Ordenar designs"
+                value={sortMode}
+                onChange={(e) => changeSortMode(e.target.value as SortMode)}
+                className="bg-transparent text-xs text-zinc-200 focus:outline-none cursor-pointer"
+              >
+                <option value="recent" className="bg-zinc-900">Mais recentes</option>
+                <option value="oldest" className="bg-zinc-900">Mais antigos</option>
+                <option value="name-asc" className="bg-zinc-900">Nome (A–Z)</option>
+                <option value="name-desc" className="bg-zinc-900">Nome (Z–A)</option>
+                <option value="project" className="bg-zinc-900">Projeto</option>
+              </select>
+            </div>
+
+            <div className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 shrink-0" role="group" aria-label="Modo de visualização">
+              <button
+                type="button"
+                onClick={() => changeViewMode('grid')}
+                aria-label="Visualização em grade"
+                aria-pressed={viewMode === 'grid'}
+                title="Grade"
+                className={`p-1.5 rounded-md cursor-pointer transition ${
+                  viewMode === 'grid' ? 'bg-indigo-600 text-white' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => changeViewMode('list')}
+                aria-label="Visualização em lista"
+                aria-pressed={viewMode === 'list'}
+                title="Lista"
+                className={`p-1.5 rounded-md cursor-pointer transition ${
+                  viewMode === 'list' ? 'bg-indigo-600 text-white' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+              </button>
             </div>
 
             {canEdit && (
@@ -534,6 +651,89 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
                 </button>
               )}
             </div>
+          ) : viewMode === 'list' ? (
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 divide-y divide-zinc-800/80 overflow-hidden">
+              {filteredFiles.map((file) => (
+                <div
+                  key={file.id}
+                  className="group p-3 sm:px-4 flex items-center justify-between gap-3 hover:bg-zinc-900/90 transition"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onOpenFile(file.id)}
+                    aria-label={`Abrir design ${file.name}`}
+                    className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                  >
+                    <div className="h-12 w-16 rounded-lg bg-gradient-to-br from-zinc-900 via-zinc-900 to-indigo-950/40 border border-zinc-800 overflow-hidden flex items-center justify-center shrink-0">
+                      <FileThumbnail file={file} compact />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-medium text-zinc-100 group-hover:text-indigo-300 transition break-words">
+                        {file.name}
+                      </div>
+                      <div className="text-xs text-zinc-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+                        <span className="rounded bg-zinc-950 px-1.5 py-0.5 text-xs text-zinc-400 border border-zinc-800">
+                          {file.projectName}
+                        </span>
+                        <span>
+                          {new Date(file.updatedAt).toLocaleDateString('pt-BR')}
+                          {file.updatedByName ? ` · ${file.updatedByName}` : ''}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setSharingFile(file)}
+                      aria-label={`Compartilhar ${file.name}`}
+                      title="Compartilhar"
+                      className="p-2 rounded-md text-zinc-400 hover:text-indigo-300 hover:bg-zinc-800 cursor-pointer"
+                    >
+                      <Share2 className="h-4 w-4" />
+                    </button>
+                    {canEdit && projects.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const fallbackTarget = projects.find((p) => p.id !== file.projectId)?.id || file.projectId;
+                          setMoveTargetProjectId(fallbackTarget);
+                          setMoveError(null);
+                          setMovingFile(file);
+                        }}
+                        aria-label={`Mover ${file.name} para outro projeto`}
+                        title="Mover para projeto"
+                        className="p-2 rounded-md text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
+                      >
+                        <FolderInput className="h-4 w-4" />
+                      </button>
+                    )}
+                    {canEdit && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleRenameFile(file)}
+                          aria-label={`Renomear ${file.name}`}
+                          title="Renomear"
+                          className="p-2 rounded-md text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteFile(file)}
+                          aria-label={`Excluir ${file.name}`}
+                          title="Excluir"
+                          className="p-2 rounded-md text-zinc-400 hover:text-red-400 hover:bg-zinc-800 cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
               {filteredFiles.map((file) => (
@@ -545,23 +745,24 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
                     type="button"
                     onClick={() => onOpenFile(file.id)}
                     aria-label={`Abrir design ${file.name}`}
-                    className="h-36 bg-gradient-to-br from-zinc-900 via-zinc-900 to-indigo-950/40 flex items-center justify-center border-b border-zinc-800/80 cursor-pointer relative"
+                    className="h-40 bg-gradient-to-br from-zinc-900 via-zinc-900 to-indigo-950/40 flex items-center justify-center border-b border-zinc-800/80 cursor-pointer relative overflow-hidden"
                   >
-                    <Layers className="h-9 w-9 text-indigo-400/50 group-hover:text-indigo-400 group-hover:scale-110 transition" />
-                    <span className="absolute bottom-2 right-2 rounded bg-zinc-950/80 px-2 py-0.5 text-[10px] text-zinc-400 border border-zinc-800">
+                    <FileThumbnail file={file} />
+                    <span className="absolute bottom-2 right-2 rounded bg-zinc-950/85 px-2 py-0.5 text-xs text-zinc-300 border border-zinc-800">
                       {file.projectName}
                     </span>
                   </button>
-                  <div className="p-3.5 flex items-center justify-between gap-2">
+                  <div className="p-3.5 flex items-start justify-between gap-2">
                     <button
                       type="button"
                       onClick={() => onOpenFile(file.id)}
-                      className="min-w-0 text-left cursor-pointer"
+                      title={file.name}
+                      className="min-w-0 flex-1 text-left cursor-pointer"
                     >
-                      <div className="text-sm font-medium truncate group-hover:text-indigo-300 transition">
+                      <div className="text-sm font-medium break-words group-hover:text-indigo-300 transition">
                         {file.name}
                       </div>
-                      <div className="text-[11px] text-zinc-500 truncate">
+                      <div className="text-xs text-zinc-500 mt-1">
                         {new Date(file.updatedAt).toLocaleDateString('pt-BR')}
                         {file.updatedByName ? ` · ${file.updatedByName}` : ''}
                       </div>
