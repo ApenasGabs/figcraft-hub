@@ -1,11 +1,20 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ExternalLink, RefreshCw, Shield } from 'lucide-react';
 import { api } from '../api/client';
 import type { EditorSession } from '../types';
 
 interface Props {
   fileId: string;
+  userName: string;
   onBack: () => void;
+}
+
+interface FigcraftControlApi {
+  execute: (command: string, params?: Record<string, unknown>) => Promise<unknown>;
+}
+
+interface FigcraftWindow extends Window {
+  figcraft?: FigcraftControlApi;
 }
 
 const ACCESS_BADGE: Record<EditorSession['access'], { label: string; className: string }> = {
@@ -14,14 +23,20 @@ const ACCESS_BADGE: Record<EditorSession['access'], { label: string; className: 
   view: { label: 'Somente leitura', className: 'bg-zinc-700/40 text-zinc-300 border-zinc-600/40' },
 };
 
-export function EditorPage({ fileId, onBack }: Props) {
+export function EditorPage({ fileId, userName, onBack }: Props) {
   const [session, setSession] = useState<EditorSession | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [iframeKey, setIframeKey] = useState(0);
+  const [useFallbackHash, setUseFallbackHash] = useState(false);
+  const [joining, setJoining] = useState(false);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const joinedSessionRef = useRef<string | null>(null);
 
   const initSession = useCallback(async () => {
     setError(null);
     setSession(null);
+    setUseFallbackHash(false);
+    joinedSessionRef.current = null;
     try {
       const res = await api.openFileSession(fileId);
       setSession(res);
@@ -35,6 +50,8 @@ export function EditorPage({ fileId, onBack }: Props) {
     let cancelled = false;
     setError(null);
     setSession(null);
+    setUseFallbackHash(false);
+    joinedSessionRef.current = null;
     api
       .openFileSession(fileId)
       .then((res) => {
@@ -51,7 +68,52 @@ export function EditorPage({ fileId, onBack }: Props) {
     };
   }, [fileId]);
 
+  const handleIframeLoad = useCallback(() => {
+    if (!session || useFallbackHash) return;
+    if (joinedSessionRef.current === session.joinUrl) return;
+
+    let cancelled = false;
+    setJoining(true);
+
+    const startedAt = Date.now();
+    const MAX_WAIT_MS = 20_000;
+
+    const tryJoin = async () => {
+      while (!cancelled && Date.now() - startedAt < MAX_WAIT_MS) {
+        const win = iframeRef.current?.contentWindow as FigcraftWindow | null;
+        if (win?.figcraft?.execute) {
+          try {
+            await win.figcraft.execute('collab.join', {
+              link: session.joinUrl,
+              name: userName,
+            });
+            joinedSessionRef.current = session.joinUrl;
+            if (!cancelled) setJoining(false);
+            return;
+          } catch {
+            // Fallback to #join= if direct control call fails
+            break;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+
+      if (!cancelled) {
+        setJoining(false);
+        setUseFallbackHash(true);
+        setIframeKey((k) => k + 1);
+      }
+    };
+
+    void tryJoin();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session, userName, useFallbackHash]);
+
   const badge = session ? ACCESS_BADGE[session.access] : null;
+  const iframeSrc = session ? (useFallbackHash ? session.editorIframeUrl : '/figcraft/?control') : '';
 
   return (
     <div className="h-dvh w-full flex flex-col overflow-hidden bg-zinc-950 text-zinc-100 pb-[env(safe-area-inset-bottom)]">
@@ -85,7 +147,7 @@ export function EditorPage({ fileId, onBack }: Props) {
               className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${badge.className}`}
             >
               <Shield className="h-3 w-3" />
-              {badge.label}
+              {joining ? 'Abrindo design...' : badge.label}
             </span>
           )}
           {session && (
@@ -133,8 +195,10 @@ export function EditorPage({ fileId, onBack }: Props) {
           </div>
         ) : session ? (
           <iframe
+            ref={iframeRef}
             key={iframeKey}
-            src={session.editorIframeUrl}
+            src={iframeSrc}
+            onLoad={handleIframeLoad}
             title={session.file.name}
             className="w-full h-full border-0 block"
             allow="clipboard-read; clipboard-write"

@@ -76,7 +76,7 @@ export function App() {
   }
 
   if (route.editorFileId) {
-    return <EditorPage fileId={route.editorFileId} onBack={() => navigate('/')} />;
+    return <EditorPage fileId={route.editorFileId} userName={user.name} onBack={() => navigate('/')} />;
   }
 
   return (
