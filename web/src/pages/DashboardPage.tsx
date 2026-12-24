@@ -27,6 +27,25 @@ interface Props {
   onLogout: () => void;
 }
 
+const LAST_TEAM_KEY = 'figcraft_hub_last_team';
+const lastProjectKey = (teamId: string) => `figcraft_hub_last_project_${teamId}`;
+
+function readStorage(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
 export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile, onLogout }: Props) {
   const [teams, setTeams] = useState<Team[]>([]);
   const [activeTeamId, setActiveTeamId] = useState<string | null>(null);
@@ -58,21 +77,42 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
       setLoading(false);
       return;
     }
-    if (selectTeamId) {
-      setActiveTeamId(selectTeamId);
-    } else if (!activeTeamId || !res.teams.some((t) => t.id === activeTeamId)) {
-      setActiveTeamId(res.teams[0].id);
+    const storedTeamId = readStorage(LAST_TEAM_KEY);
+    let nextTeamId: string;
+    if (selectTeamId && res.teams.some((t) => t.id === selectTeamId)) {
+      nextTeamId = selectTeamId;
+    } else if (activeTeamId && res.teams.some((t) => t.id === activeTeamId)) {
+      nextTeamId = activeTeamId;
+    } else if (storedTeamId && res.teams.some((t) => t.id === storedTeamId)) {
+      nextTeamId = storedTeamId;
+    } else {
+      nextTeamId = res.teams[0].id;
+    }
+    writeStorage(LAST_TEAM_KEY, nextTeamId);
+    const savedProject = readStorage(lastProjectKey(nextTeamId));
+    setActiveTeamId(nextTeamId);
+    if (savedProject && !selectTeamId) {
+      setActiveProjectId(savedProject);
     }
   }
 
   async function loadTeamContent(teamId: string, projectSelection: string | 'recent') {
     setLoading(true);
     try {
-      const [projRes, filesRes] = await Promise.all([
-        api.listProjects(teamId),
-        projectSelection === 'recent' ? api.listRecentFiles(teamId) : api.listProjectFiles(projectSelection),
-      ]);
+      const projRes = await api.listProjects(teamId);
       setProjects(projRes.projects);
+
+      let effectiveSelection = projectSelection;
+      if (effectiveSelection !== 'recent' && !projRes.projects.some((p) => p.id === effectiveSelection)) {
+        effectiveSelection = 'recent';
+        setActiveProjectId('recent');
+        writeStorage(lastProjectKey(teamId), 'recent');
+      }
+
+      const filesRes =
+        effectiveSelection === 'recent'
+          ? await api.listRecentFiles(teamId)
+          : await api.listProjectFiles(effectiveSelection);
       setFiles(filesRes.files);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao carregar workspace');
@@ -100,11 +140,26 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
     return files.filter((f) => f.name.toLowerCase().includes(q) || f.projectName.toLowerCase().includes(q));
   }, [files, search]);
 
+  function selectTeam(teamId: string) {
+    writeStorage(LAST_TEAM_KEY, teamId);
+    const savedProject = readStorage(lastProjectKey(teamId)) || 'recent';
+    setActiveTeamId(teamId);
+    setActiveProjectId(savedProject);
+  }
+
+  function selectProject(projectId: string | 'recent') {
+    if (activeTeamId) {
+      writeStorage(lastProjectKey(activeTeamId), projectId);
+    }
+    setActiveProjectId(projectId);
+  }
+
   async function handleCreateTeam() {
     const name = window.prompt('Nome do novo time:');
     if (!name?.trim()) return;
     try {
       const res = await api.createTeam(name.trim());
+      writeStorage(lastProjectKey(res.team.id), 'recent');
       setActiveProjectId('recent');
       await loadTeams(res.team.id);
     } catch (err) {
@@ -118,7 +173,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
     if (!name?.trim()) return;
     try {
       const res = await api.createProject(activeTeamId, name.trim());
-      setActiveProjectId(res.project.id);
+      selectProject(res.project.id);
       await loadTeamContent(activeTeamId, res.project.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao criar projeto');
@@ -212,10 +267,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
         <select
           aria-label="Selecionar time ativo"
           value={activeTeamId || ''}
-          onChange={(e) => {
-            setActiveTeamId(e.target.value);
-            setActiveProjectId('recent');
-          }}
+          onChange={(e) => selectTeam(e.target.value)}
           className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-sm font-medium focus:outline-none focus:border-indigo-500"
         >
           {teams.length === 0 && <option value="">Nenhum time</option>}
@@ -242,7 +294,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
         <button
           type="button"
           onClick={() => {
-            setActiveProjectId('recent');
+            selectProject('recent');
             setMobileMenuOpen(false);
           }}
           className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition cursor-pointer ${
@@ -276,7 +328,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
                 key={p.id}
                 type="button"
                 onClick={() => {
-                  setActiveProjectId(p.id);
+                  selectProject(p.id);
                   setMobileMenuOpen(false);
                 }}
                 className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm transition cursor-pointer ${
