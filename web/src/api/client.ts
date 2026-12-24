@@ -2,6 +2,7 @@ import type {
   DesignFile,
   EditorSession,
   Project,
+  ShareLinkResponse,
   Team,
   TeamInvite,
   TeamMember,
@@ -96,6 +97,16 @@ export const api = {
     request<{ ok: boolean; name: string }>(`/api/files/${fileId}`, {
       method: 'PATCH',
       body: JSON.stringify({ name }),
+    }),
+  moveFile: (fileId: string, projectId: string) =>
+    request<{ ok: boolean; projectId: string; projectName?: string }>(`/api/files/${fileId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ projectId }),
+    }),
+  shareFile: (fileId: string, payload: { access: 'view' | 'comment' | 'edit'; expiresInHours: number }) =>
+    request<ShareLinkResponse>(`/api/files/${fileId}/share`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   deleteFile: (fileId: string) => request<{ ok: boolean }>(`/api/files/${fileId}`, { method: 'DELETE' }),
   openFileSession: (fileId: string) =>

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Clock,
   FilePlus2,
+  FolderInput,
   FolderKanban,
   FolderPlus,
   Layers,
@@ -10,6 +11,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Share2,
   Trash2,
   Upload,
   Users,
@@ -17,6 +19,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { MembersModal } from '../components/MembersModal';
+import { ShareFileModal } from '../components/ShareFileModal';
 import type { DesignFile, Project, Team, User } from '../types';
 
 interface Props {
@@ -55,6 +58,10 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [showMembers, setShowMembers] = useState(false);
+  const [sharingFile, setSharingFile] = useState<DesignFile | null>(null);
+  const [movingFile, setMovingFile] = useState<DesignFile | null>(null);
+  const [moveTargetProjectId, setMoveTargetProjectId] = useState('');
+  const [movingBusy, setMovingBusy] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -66,6 +73,13 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
   );
 
   const canEdit = activeTeam ? ['owner', 'admin', 'editor'].includes(activeTeam.role) : false;
+  const maxAccess: 'view' | 'comment' | 'edit' = !activeTeam
+    ? 'view'
+    : ['owner', 'admin', 'editor'].includes(activeTeam.role)
+      ? 'edit'
+      : activeTeam.role === 'commenter'
+        ? 'comment'
+        : 'view';
 
   async function loadTeams(selectTeamId?: string) {
     const res = await api.listTeams();
@@ -539,28 +553,54 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
                         {file.updatedByName ? ` · ${file.updatedByName}` : ''}
                       </div>
                     </button>
-                    {canEdit && (
-                      <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setSharingFile(file)}
+                        aria-label={`Compartilhar ${file.name}`}
+                        title="Compartilhar"
+                        className="p-1.5 rounded-md text-zinc-400 hover:text-indigo-300 hover:bg-zinc-800 cursor-pointer"
+                      >
+                        <Share2 className="h-3.5 w-3.5" />
+                      </button>
+                      {canEdit && projects.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => handleRenameFile(file)}
-                          aria-label={`Renomear ${file.name}`}
-                          title="Renomear"
+                          onClick={() => {
+                            const fallbackTarget = projects.find((p) => p.id !== file.projectId)?.id || file.projectId;
+                            setMoveTargetProjectId(fallbackTarget);
+                            setMovingFile(file);
+                          }}
+                          aria-label={`Mover ${file.name} para outro projeto`}
+                          title="Mover para projeto"
                           className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
                         >
-                          <Pencil className="h-3.5 w-3.5" />
+                          <FolderInput className="h-3.5 w-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteFile(file)}
-                          aria-label={`Excluir ${file.name}`}
-                          title="Excluir"
-                          className="p-1.5 rounded-md text-zinc-400 hover:text-red-400 hover:bg-zinc-800 cursor-pointer"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    )}
+                      )}
+                      {canEdit && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleRenameFile(file)}
+                            aria-label={`Renomear ${file.name}`}
+                            title="Renomear"
+                            className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteFile(file)}
+                            aria-label={`Excluir ${file.name}`}
+                            title="Excluir"
+                            className="p-1.5 rounded-md text-zinc-400 hover:text-red-400 hover:bg-zinc-800 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}
@@ -578,6 +618,97 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
             loadTeams(activeTeam.id);
           }}
         />
+      )}
+
+      {sharingFile && (
+        <ShareFileModal
+          fileId={sharingFile.id}
+          fileName={sharingFile.name}
+          maxAccess={maxAccess}
+          onClose={() => setSharingFile(null)}
+        />
+      )}
+
+      {movingFile && activeTeam && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !movingBusy && setMovingFile(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="move-file-title"
+            className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900 p-5 text-zinc-100 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="move-file-title" className="text-sm font-semibold truncate">
+                Mover arquivo de projeto
+              </h2>
+              <button
+                type="button"
+                disabled={movingBusy}
+                onClick={() => setMovingFile(null)}
+                aria-label="Fechar modal de mover arquivo"
+                className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-zinc-400 truncate">
+              Design: <span className="text-zinc-200 font-medium">{movingFile.name}</span>
+            </p>
+            <div>
+              <label htmlFor="move-project-select" className="block text-[11px] text-zinc-400 mb-1">
+                Projeto de destino
+              </label>
+              <select
+                id="move-project-select"
+                value={moveTargetProjectId}
+                onChange={(e) => setMoveTargetProjectId(e.target.value)}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:border-indigo-500"
+              >
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                    {p.id === movingFile.projectId ? ' (atual)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={movingBusy}
+                onClick={() => setMovingFile(null)}
+                className="rounded-lg border border-zinc-700 hover:bg-zinc-800 px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={movingBusy || !moveTargetProjectId || moveTargetProjectId === movingFile.projectId}
+                onClick={async () => {
+                  if (!moveTargetProjectId || moveTargetProjectId === movingFile.projectId) return;
+                  setMovingBusy(true);
+                  setError(null);
+                  try {
+                    await api.moveFile(movingFile.id, moveTargetProjectId);
+                    setMovingFile(null);
+                    await loadTeamContent(activeTeam.id, activeProjectId);
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Erro ao mover arquivo');
+                  } finally {
+                    setMovingBusy(false);
+                  }
+                }}
+                className="rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer"
+              >
+                {movingBusy ? 'Movendo...' : 'Mover'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

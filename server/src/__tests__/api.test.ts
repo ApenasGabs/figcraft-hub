@@ -233,3 +233,124 @@ test('INVITE_ONLY blocks uninvited signups after first admin and CSRF blocks for
   });
   assert.equal(csrfBlocked.status, 403);
 });
+
+test('share links respect RBAC and moving files validates team ownership', async () => {
+  const { app } = createTestContext();
+
+  const regOwner = await app.request('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Owner', email: 'owner@example.com', password: 'Password123!' }),
+  });
+  const ownerCookie = extractCookie(regOwner);
+
+  const teamsRes = await app.request('/api/teams', { headers: { Cookie: ownerCookie } });
+  const { teams } = (await teamsRes.json()) as { teams: Array<{ id: string }> };
+  const teamId = teams[0].id;
+
+  const proj1Res = await app.request(`/api/teams/${teamId}/projects`, { headers: { Cookie: ownerCookie } });
+  const { projects } = (await proj1Res.json()) as { projects: Array<{ id: string }> };
+  const project1Id = projects[0].id;
+
+  const proj2Res = await app.request(`/api/teams/${teamId}/projects`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ name: 'MeuEstoque' }),
+  });
+  assert.equal(proj2Res.status, 201);
+  const { project: project2 } = (await proj2Res.json()) as { project: { id: string; name: string } };
+
+  const team2Res = await app.request('/api/teams', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ name: 'Outro Time' }),
+  });
+  const { team: team2 } = (await team2Res.json()) as { team: { id: string } };
+  const otherProjRes = await app.request(`/api/teams/${team2.id}/projects`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ name: 'Projeto Externo' }),
+  });
+  const { project: otherProject } = (await otherProjRes.json()) as { project: { id: string } };
+
+  const fileRes = await app.request(`/api/projects/${project1Id}/files`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ name: 'Prototipo Adega' }),
+  });
+  const { file } = (await fileRes.json()) as { file: { id: string } };
+
+  // Owner generates a share link pointing to PUBLIC_URL (never external)
+  const shareRes = await app.request(`/api/files/${file.id}/share`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ access: 'comment', expiresInHours: 24 }),
+  });
+  assert.equal(shareRes.status, 200);
+  const shareBody = (await shareRes.json()) as { hubUrl: string; shareUrl: string; access: string };
+  assert.equal(shareBody.hubUrl, `https://figcraft.test.local/files/${file.id}`);
+  assert.ok(shareBody.shareUrl.startsWith('https://figcraft.test.local/figcraft/#join='));
+  assert.equal(shareBody.access, 'comment');
+
+  // Invite a viewer
+  const invRes = await app.request(`/api/teams/${teamId}/invites`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ role: 'viewer', email: 'viewer@example.com' }),
+  });
+  const { invite } = (await invRes.json()) as { invite: { token: string } };
+  const regViewer = await app.request('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Viewer',
+      email: 'viewer@example.com',
+      password: 'Password123!',
+      inviteToken: invite.token,
+    }),
+  });
+  const viewerCookie = extractCookie(regViewer);
+
+  // Viewer can create view share link, but not edit link
+  const viewerViewShare = await app.request(`/api/files/${file.id}/share`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: viewerCookie },
+    body: JSON.stringify({ access: 'view' }),
+  });
+  assert.equal(viewerViewShare.status, 200);
+
+  const viewerEditShare = await app.request(`/api/files/${file.id}/share`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: viewerCookie },
+    body: JSON.stringify({ access: 'edit' }),
+  });
+  assert.equal(viewerEditShare.status, 403);
+
+  // Viewer cannot move file
+  const viewerMove = await app.request(`/api/files/${file.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: viewerCookie },
+    body: JSON.stringify({ projectId: project2.id }),
+  });
+  assert.equal(viewerMove.status, 403);
+
+  // Owner cannot move file to a project from another team
+  const crossTeamMove = await app.request(`/api/files/${file.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ projectId: otherProject.id }),
+  });
+  assert.equal(crossTeamMove.status, 400);
+
+  // Owner moves file to project2 in the same team
+  const moveRes = await app.request(`/api/files/${file.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ projectId: project2.id }),
+  });
+  assert.equal(moveRes.status, 200);
+  const moveBody = (await moveRes.json()) as { ok: boolean; projectId: string; projectName: string };
+  assert.equal(moveBody.ok, true);
+  assert.equal(moveBody.projectId, project2.id);
+  assert.equal(moveBody.projectName, 'MeuEstoque');
+});

@@ -73,3 +73,11 @@ export interface EditorSession {
   joinUrl: string;
   editorIframeUrl: string;
 }
+
+export interface ShareLinkResponse {
+  hubUrl: string;
+  shareUrl: string;
+  joinUrl: string;
+  access: 'view' | 'comment' | 'edit';
+  expiresAt: string;
+}
