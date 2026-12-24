@@ -316,7 +316,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
   );
 
   return (
-    <div className="h-screen flex bg-zinc-950 text-zinc-100 overflow-hidden">
+    <div className="h-dvh flex bg-zinc-950 text-zinc-100 overflow-hidden">
       {/* Desktop sidebar */}
       <div className="hidden md:flex shrink-0">{sidebarContent}</div>
 
