@@ -311,7 +311,7 @@ test('share links respect RBAC and moving files validates team ownership', async
   });
   const viewerCookie = extractCookie(regViewer);
 
-  // Viewer can create view share link, but not edit link
+  // Viewer can create view share link, but not comment or edit links
   const viewerViewShare = await app.request(`/api/files/${file.id}/share`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: viewerCookie },
@@ -319,12 +319,60 @@ test('share links respect RBAC and moving files validates team ownership', async
   });
   assert.equal(viewerViewShare.status, 200);
 
+  const viewerCommentShare = await app.request(`/api/files/${file.id}/share`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: viewerCookie },
+    body: JSON.stringify({ access: 'comment' }),
+  });
+  assert.equal(viewerCommentShare.status, 403);
+
   const viewerEditShare = await app.request(`/api/files/${file.id}/share`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: viewerCookie },
     body: JSON.stringify({ access: 'edit' }),
   });
   assert.equal(viewerEditShare.status, 403);
+
+  // Malformed JSON returns 400
+  const malformedShare = await app.request(`/api/files/${file.id}/share`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: '{invalid-json',
+  });
+  assert.equal(malformedShare.status, 400);
+
+  // Invite a commenter: can create comment link, cannot create edit link
+  const invCommenterRes = await app.request(`/api/teams/${teamId}/invites`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ role: 'commenter', email: 'commenter@example.com' }),
+  });
+  const { invite: commenterInvite } = (await invCommenterRes.json()) as { invite: { token: string } };
+  const regCommenter = await app.request('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Commenter',
+      email: 'commenter@example.com',
+      password: 'Password123!',
+      inviteToken: commenterInvite.token,
+    }),
+  });
+  const commenterCookie = extractCookie(regCommenter);
+
+  const commenterOkShare = await app.request(`/api/files/${file.id}/share`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: commenterCookie },
+    body: JSON.stringify({ access: 'comment' }),
+  });
+  assert.equal(commenterOkShare.status, 200);
+
+  const commenterEditShare = await app.request(`/api/files/${file.id}/share`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: commenterCookie },
+    body: JSON.stringify({ access: 'edit' }),
+  });
+  assert.equal(commenterEditShare.status, 403);
 
   // Viewer cannot move file
   const viewerMove = await app.request(`/api/files/${file.id}`, {

@@ -62,6 +62,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
   const [movingFile, setMovingFile] = useState<DesignFile | null>(null);
   const [moveTargetProjectId, setMoveTargetProjectId] = useState('');
   const [movingBusy, setMovingBusy] = useState(false);
+  const [moveError, setMoveError] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -80,6 +81,18 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
       : activeTeam.role === 'commenter'
         ? 'comment'
         : 'view';
+
+  useEffect(() => {
+    if (!movingFile) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !movingBusy) {
+        setMovingFile(null);
+        setMoveError(null);
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [movingFile, movingBusy]);
 
   async function loadTeams(selectTeamId?: string) {
     const res = await api.listTeams();
@@ -569,6 +582,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
                           onClick={() => {
                             const fallbackTarget = projects.find((p) => p.id !== file.projectId)?.id || file.projectId;
                             setMoveTargetProjectId(fallbackTarget);
+                            setMoveError(null);
                             setMovingFile(file);
                           }}
                           aria-label={`Mover ${file.name} para outro projeto`}
@@ -631,14 +645,19 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
 
       {movingFile && activeTeam && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => !movingBusy && setMovingFile(null)}
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => {
+            if (!movingBusy) {
+              setMovingFile(null);
+              setMoveError(null);
+            }
+          }}
         >
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="move-file-title"
-            className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900 p-5 text-zinc-100 shadow-2xl space-y-4"
+            className="w-full max-w-sm rounded-2xl border border-zinc-700/80 bg-zinc-900 p-5 text-zinc-100 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2">
@@ -648,7 +667,10 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
               <button
                 type="button"
                 disabled={movingBusy}
-                onClick={() => setMovingFile(null)}
+                onClick={() => {
+                  setMovingFile(null);
+                  setMoveError(null);
+                }}
                 aria-label="Fechar modal de mover arquivo"
                 className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
               >
@@ -676,11 +698,15 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
                 ))}
               </select>
             </div>
+            {moveError && <p className="text-xs text-red-400">{moveError}</p>}
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
                 disabled={movingBusy}
-                onClick={() => setMovingFile(null)}
+                onClick={() => {
+                  setMovingFile(null);
+                  setMoveError(null);
+                }}
                 className="rounded-lg border border-zinc-700 hover:bg-zinc-800 px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
               >
                 Cancelar
@@ -691,13 +717,13 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
                 onClick={async () => {
                   if (!moveTargetProjectId || moveTargetProjectId === movingFile.projectId) return;
                   setMovingBusy(true);
-                  setError(null);
+                  setMoveError(null);
                   try {
                     await api.moveFile(movingFile.id, moveTargetProjectId);
                     setMovingFile(null);
                     await loadTeamContent(activeTeam.id, activeProjectId);
                   } catch (err) {
-                    setError(err instanceof Error ? err.message : 'Erro ao mover arquivo');
+                    setMoveError(err instanceof Error ? err.message : 'Erro ao mover arquivo');
                   } finally {
                     setMovingBusy(false);
                   }

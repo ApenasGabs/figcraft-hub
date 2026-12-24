@@ -363,7 +363,15 @@ export function createFileRoutes() {
     const role = getTeamMemberRole(db, row.teamId, user.id);
     if (!role) return c.json({ error: 'Sem acesso a este arquivo' }, 403);
 
-    const body = await c.req.json().catch(() => ({}));
+    const rawBody = (await c.req.text()).trim();
+    let body: unknown = {};
+    if (rawBody.length > 0) {
+      try {
+        body = JSON.parse(rawBody);
+      } catch {
+        return c.json({ error: 'JSON inválido' }, 400);
+      }
+    }
     const parsed = shareFileSchema.safeParse(body);
     if (!parsed.success) {
       return c.json({ error: parsed.error.issues[0]?.message || 'Parâmetros de compartilhamento inválidos' }, 400);
