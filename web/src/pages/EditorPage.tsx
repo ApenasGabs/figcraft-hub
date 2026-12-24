@@ -54,7 +54,7 @@ export function EditorPage({ fileId, onBack }: Props) {
   const badge = session ? ACCESS_BADGE[session.access] : null;
 
   return (
-    <div className="h-screen flex flex-col bg-zinc-950 text-zinc-100">
+    <div className="h-dvh w-full flex flex-col overflow-hidden bg-zinc-950 text-zinc-100 pb-[env(safe-area-inset-bottom)]">
       <header className="h-11 border-b border-zinc-800 bg-zinc-900 px-3 flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
@@ -110,7 +110,7 @@ export function EditorPage({ fileId, onBack }: Props) {
         </div>
       </header>
 
-      <div className="flex-1 relative bg-zinc-950">
+      <div className="flex-1 min-h-0 relative overflow-hidden bg-zinc-950">
         {error ? (
           <div className="h-full flex flex-col items-center justify-center p-6 text-center">
             <p className="text-sm text-red-400 mb-4">{error}</p>
