@@ -4,6 +4,7 @@ import { getCookie } from 'hono/cookie';
 import { SESSION_COOKIE_NAME, getUserBySessionToken, type AuthUser } from './auth/service.js';
 import type { HubConfig } from './config.js';
 import type { FigcraftBridge } from './figcraft/bridge.js';
+import { revokeLinksByIds } from './figcraft/link-cleanup.js';
 import { McpSessionManager } from './mcp/session-manager.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createFileRoutes } from './routes/files.js';
@@ -49,6 +50,9 @@ export function createApp(deps: {
       sessionTtlMinutes: deps.config.mcpSessionTtlMinutes,
       maxSessions: deps.config.mcpMaxSessions,
     });
+  sessionManager.setOnDestroy(async (session) => {
+    await revokeLinksByIds(deps.db, deps.bridge, session.openedLinks);
+  });
 
   app.use('*', async (c, next) => {
     const pathname = c.req.path;

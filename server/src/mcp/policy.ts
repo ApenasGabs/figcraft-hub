@@ -5,6 +5,7 @@ const READ_ONLY_HUB_TOOLS = new Set([
   'hub_list_projects',
   'hub_list_files',
   'hub_open_file',
+  'hub_share_file',
 ]);
 
 const READ_ONLY_FIGCRAFT_TOOLS = new Set([
@@ -18,13 +19,43 @@ const READ_ONLY_FIGCRAFT_TOOLS = new Set([
 ]);
 
 const READ_ONLY_FIGCRAFT_COMMANDS = new Set([
+  // Comments
   'comment.list',
+  'comment.people',
+  'comment.link',
+  'comment.prompt',
+  // Design review / audit
   'design.audit',
   'design.rules',
   'design.assert',
+  // Collaboration & presence
   'collab.join',
   'collab.peers',
   'collab.leave',
+  'collab.diff',
+  'collab.serverInfo',
+  // Version history (read-only)
+  'version.list',
+  'version.compare',
+  'version.preview',
+  'version.exitPreview',
+  // Branches (read-only)
+  'branch.list',
+  'branch.review',
+  // Variables / tokens (read-only)
+  'variable.list',
+  'variable.export',
+  'variable.suggest',
+  // Local styles (read-only)
+  'style.list',
+  // Local components (read-only)
+  'component.list',
+  'component.properties',
+  'component.map',
+  // Prototype & document metadata (read-only)
+  'proto.link',
+  'doc.list',
+  'file.fontReport',
 ]);
 
 export function isToolVisibleForScopes(toolName: string, scopes: McpScope[]): boolean {
@@ -42,10 +73,16 @@ export function assertToolCallAllowed(
   }
 
   if (READ_ONLY_HUB_TOOLS.has(toolName)) {
-    if (toolName === 'hub_open_file' && args?.access === 'edit') {
+    if (toolName === 'hub_open_file' && args?.access && args.access !== 'view') {
       return {
         allowed: false,
-        reason: 'O token possui apenas escopo designs:read; não é permitido abrir arquivo em modo edit.',
+        reason: `O token possui apenas escopo designs:read; não é permitido abrir arquivo em modo "${String(args.access)}".`,
+      };
+    }
+    if (toolName === 'hub_share_file' && args?.access && args.access !== 'view') {
+      return {
+        allowed: false,
+        reason: `O token possui apenas escopo designs:read; não é permitido compartilhar com acesso "${String(args.access)}".`,
       };
     }
     return { allowed: true };

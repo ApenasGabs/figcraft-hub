@@ -11,6 +11,7 @@ import {
   getTeamMemberRole,
   roleToFigcraftAccess,
 } from '../auth/service.js';
+import { recycleExpiredLinks, recycleSessionLinks } from '../figcraft/link-cleanup.js';
 
 const MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024;
 const SAFE_FILE_ID = /^[a-zA-Z0-9_-]+$/;
@@ -433,6 +434,8 @@ export function createFileRoutes() {
       .toISOString()
       .replace(/\.\d{3}Z$/, 'Z');
 
+    await recycleSessionLinks(db, bridge, { fileId: row.id, userId: user.id, purpose: 'session' });
+
     const created = await bridge.createLink({
       figcraftFileId: row.figcraftFileId,
       access,
@@ -441,8 +444,8 @@ export function createFileRoutes() {
     });
 
     db.prepare(
-      `INSERT INTO active_links (id, file_id, figcraft_file_id, figcraft_link_id, user_id, access, expires_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO active_links (id, file_id, figcraft_file_id, figcraft_link_id, user_id, access, purpose, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'session', ?, ?)`
     ).run(generateId(), row.id, row.figcraftFileId, created.linkId, user.id, access, expiresIso, now.toISOString());
 
     // Only update file's modified metadata when opened with edit capability
@@ -527,6 +530,8 @@ export function createFileRoutes() {
       .toISOString()
       .replace(/\.\d{3}Z$/, 'Z');
 
+    await recycleExpiredLinks(db, bridge, row.id);
+
     const created = await bridge.createLink({
       figcraftFileId: row.figcraftFileId,
       access: parsed.data.access,
@@ -535,8 +540,8 @@ export function createFileRoutes() {
     });
 
     db.prepare(
-      `INSERT INTO active_links (id, file_id, figcraft_file_id, figcraft_link_id, user_id, access, expires_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO active_links (id, file_id, figcraft_file_id, figcraft_link_id, user_id, access, purpose, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'share', ?, ?)`
     ).run(
       generateId(),
       row.id,

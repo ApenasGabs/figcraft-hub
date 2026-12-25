@@ -686,3 +686,352 @@ test('LRU session eviction prevents HTTP 503 for stateless clients and OAuth cli
     await sessionManager.shutdown();
   }
 });
+
+test('Web-MCP parity: expanded read-only commands, search/sort, hub_share_file and project_members RBAC', async () => {
+  const { app, db, sessionManager } = createMcpTestContext();
+  try {
+    const owner = await registerUser(app, 'Owner', 'parity-owner@example.com');
+    const guest = await registerUser(app, 'Guest Commenter', 'parity-guest@example.com');
+
+    // Starter team & project + a second isolated project
+    const teamsRes = await app.request('/api/teams', { headers: { Cookie: owner.cookie } });
+    const { teams } = (await teamsRes.json()) as { teams: Array<{ id: string }> };
+    const teamId = teams[0].id;
+
+    const projRes = await app.request(`/api/teams/${teamId}/projects`, { headers: { Cookie: owner.cookie } });
+    const { projects } = (await projRes.json()) as { projects: Array<{ id: string }> };
+    const publicProjId = projects[0].id;
+
+    const secretProjRes = await app.request(`/api/teams/${teamId}/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ name: 'Secret Project' }),
+    });
+    const { project: secretProj } = (await secretProjRes.json()) as { project: { id: string } };
+
+    // Create 2 files in publicProj and 1 in secretProj
+    const f1Res = await app.request(`/api/projects/${publicProjId}/files`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ name: 'Beta Paleta Azul' }),
+    });
+    const { file: f1 } = (await f1Res.json()) as { file: { id: string } };
+
+    await app.request(`/api/projects/${publicProjId}/files`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ name: 'Alpha Home' }),
+    });
+
+    await app.request(`/api/projects/${secretProj.id}/files`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ name: 'Confidential Draft' }),
+    });
+
+    // Grant guest commenter access ONLY to publicProj via project_members
+    db.prepare(
+      'INSERT INTO project_members (project_id, user_id, role, added_by, joined_at) VALUES (?, ?, ?, ?, ?)'
+    ).run(publicProjId, guest.user.id, 'commenter', owner.user.id, new Date().toISOString());
+
+    // 1. Read-only PAT for owner can call expanded read-only commands & hub_share_file(view)
+    const roPatRes = await app.request('/api/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ name: 'ReadOnly Parity', scopes: ['designs:read'] }),
+    });
+    const roPat = ((await roPatRes.json()) as { token: string }).token;
+    const roInit = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${roPat}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+    });
+    const roSid = roInit.headers.get('mcp-session-id')!;
+
+    for (const cmd of ['version.list', 'version.exitPreview', 'branch.list', 'variable.list', 'variable.export', 'style.list', 'component.list', 'collab.peers']) {
+      const cmdRes = await app.request('/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${roPat}`, 'Mcp-Session-Id': roSid },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 10,
+          method: 'tools/call',
+          params: { name: 'run_command', arguments: { command: cmd, params: {} } },
+        }),
+      });
+      const cmdBody = (await cmdRes.json()) as { result: { isError?: boolean } };
+      assert.notEqual(cmdBody.result.isError, true, `${cmd} should be allowed in designs:read`);
+    }
+
+    // Mutating commands remain blocked in designs:read
+    for (const cmd of ['branch.create', 'variable.set', 'proto.settings']) {
+      const cmdRes = await app.request('/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${roPat}`, 'Mcp-Session-Id': roSid },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 11,
+          method: 'tools/call',
+          params: { name: 'run_command', arguments: { command: cmd, params: {} } },
+        }),
+      });
+      const cmdBody = (await cmdRes.json()) as { result: { isError?: boolean } };
+      assert.equal(cmdBody.result.isError, true, `${cmd} must remain blocked in designs:read`);
+    }
+
+    // 2. hub_list_files search & sort
+    const searchRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${roPat}`, 'Mcp-Session-Id': roSid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 12,
+        method: 'tools/call',
+        params: { name: 'hub_list_files', arguments: { projectId: publicProjId, sort: 'name-asc' } },
+      }),
+    });
+    const searchBody = (await searchRes.json()) as { result: { content: Array<{ text: string }> } };
+    const sortedFiles = (JSON.parse(searchBody.result.content[0].text) as { files: Array<{ name: string }> }).files;
+    assert.deepEqual(
+      sortedFiles.map((f) => f.name),
+      ['Alpha Home', 'Beta Paleta Azul']
+    );
+
+    const filteredRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${roPat}`, 'Mcp-Session-Id': roSid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 13,
+        method: 'tools/call',
+        params: { name: 'hub_list_files', arguments: { search: 'paleta' } },
+      }),
+    });
+    const filteredFiles = (
+      JSON.parse(((await filteredRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0].text) as {
+        files: Array<{ name: string }>;
+      }
+    ).files;
+    assert.equal(filteredFiles.length, 1);
+    assert.equal(filteredFiles[0].name, 'Beta Paleta Azul');
+
+    // 3. hub_share_file: view works in designs:read, edit is blocked
+    const shareViewRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${roPat}`, 'Mcp-Session-Id': roSid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 14,
+        method: 'tools/call',
+        params: { name: 'hub_share_file', arguments: { fileId: f1.id, access: 'view', expiresInHours: 24 } },
+      }),
+    });
+    const shareViewData = JSON.parse(
+      ((await shareViewRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0].text
+    ) as { access: string; expiresInHours: number; shareUrl: string };
+    assert.equal(shareViewData.access, 'view');
+    assert.equal(shareViewData.expiresInHours, 24);
+    assert.ok(shareViewData.shareUrl.includes('/figcraft/#join='));
+
+    for (const forbiddenAccess of ['comment', 'edit']) {
+      const shareBlocked = await app.request('/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${roPat}`, 'Mcp-Session-Id': roSid },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 15,
+          method: 'tools/call',
+          params: { name: 'hub_share_file', arguments: { fileId: f1.id, access: forbiddenAccess, expiresInHours: 24 } },
+        }),
+      });
+      assert.equal(((await shareBlocked.json()) as { result: { isError?: boolean } }).result.isError, true);
+    }
+
+    // 4. Guest commenter (project_members only) with designs:write token sees ONLY publicProj, can open/share comment, blocked on edit/publish
+    const guestPatRes = await app.request('/api/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: guest.cookie },
+      body: JSON.stringify({ name: 'Guest Full Token', scopes: ['designs:write'] }),
+    });
+    const guestPat = ((await guestPatRes.json()) as { token: string }).token;
+    const guestInit = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${guestPat}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+    });
+    const guestSid = guestInit.headers.get('mcp-session-id')!;
+
+    const guestTeamsRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${guestPat}`, 'Mcp-Session-Id': guestSid },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'hub_list_teams', arguments: {} } }),
+    });
+    const guestTeams = (
+      JSON.parse(((await guestTeamsRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0].text) as {
+        teams: Array<{ id: string; projectOnly: boolean; role: string }>;
+      }
+    ).teams;
+    const sharedTeam = guestTeams.find((t) => t.id === teamId);
+    assert.ok(sharedTeam);
+    assert.equal(sharedTeam.projectOnly, true);
+    assert.equal(sharedTeam.role, 'commenter');
+
+    const guestProjectsRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${guestPat}`, 'Mcp-Session-Id': guestSid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 25,
+        method: 'tools/call',
+        params: { name: 'hub_list_projects', arguments: { teamId } },
+      }),
+    });
+    const guestProjects = (
+      JSON.parse(((await guestProjectsRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0].text) as {
+        projects: Array<{ id: string; name: string }>;
+      }
+    ).projects;
+    assert.equal(guestProjects.length, 1);
+    assert.equal(guestProjects[0].id, publicProjId);
+
+    const guestFilesRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${guestPat}`, 'Mcp-Session-Id': guestSid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'hub_list_files', arguments: { teamId } },
+      }),
+    });
+    const guestFiles = (
+      JSON.parse(((await guestFilesRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0].text) as {
+        files: Array<{ name: string }>;
+      }
+    ).files;
+    assert.equal(guestFiles.length, 2);
+    assert.ok(!guestFiles.some((f) => f.name === 'Confidential Draft'));
+
+    const guestOpenComment = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${guestPat}`, 'Mcp-Session-Id': guestSid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'hub_open_file', arguments: { fileId: f1.id, access: 'comment' } },
+      }),
+    });
+    const openCommentParsed = JSON.parse(
+      ((await guestOpenComment.json()) as { result: { content: Array<{ text: string }> } }).result.content[0].text
+    ) as { opened: boolean; access: string; role: string };
+    assert.equal(openCommentParsed.opened, true);
+    assert.equal(openCommentParsed.access, 'comment');
+    assert.equal(openCommentParsed.role, 'commenter');
+
+    const guestOpenEdit = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${guestPat}`, 'Mcp-Session-Id': guestSid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: { name: 'hub_open_file', arguments: { fileId: f1.id, access: 'edit' } },
+      }),
+    });
+    assert.equal(((await guestOpenEdit.json()) as { result: { isError?: boolean } }).result.isError, true);
+
+    const guestPublish = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${guestPat}`, 'Mcp-Session-Id': guestSid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 6,
+        method: 'tools/call',
+        params: { name: 'hub_publish_file', arguments: { projectId: publicProjId, name: 'Unauthorized' } },
+      }),
+    });
+    assert.equal(((await guestPublish.json()) as { result: { isError?: boolean } }).result.isError, true);
+  } finally {
+    await sessionManager.shutdown();
+  }
+});
+
+test('automatic link recycling revokes prior session/mcp links while keeping active share links intact', async () => {
+  const { app, bridge, sessionManager } = createMcpTestContext();
+  try {
+    const owner = await registerUser(app, 'Owner', 'recycle-owner@example.com');
+    const teamsRes = await app.request('/api/teams', { headers: { Cookie: owner.cookie } });
+    const { teams } = (await teamsRes.json()) as { teams: Array<{ id: string }> };
+    const projRes = await app.request(`/api/teams/${teams[0].id}/projects`, { headers: { Cookie: owner.cookie } });
+    const { projects } = (await projRes.json()) as { projects: Array<{ id: string }> };
+    const fileRes = await app.request(`/api/projects/${projects[0].id}/files`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ name: 'Recycle Target' }),
+    });
+    const { file } = (await fileRes.json()) as { file: { id: string } };
+
+    // 1. Create a share link -> must survive repeated session & MCP openings
+    const shareRes = await app.request(`/api/files/${file.id}/share`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ access: 'view', expiresInHours: 24 }),
+    });
+    assert.equal(shareRes.status, 200);
+    const activeAfterShare = [...bridge.links.values()].filter((l) => !l.revoked);
+    assert.equal(activeAfterShare.length, 1);
+
+    // 2. Open web session 4 times -> only 1 web session link + 1 share link remain active
+    for (let i = 0; i < 4; i++) {
+      const sRes = await app.request(`/api/files/${file.id}/session`, {
+        method: 'POST',
+        headers: { Cookie: owner.cookie },
+      });
+      assert.equal(sRes.status, 200);
+    }
+    const activeAfterWeb = [...bridge.links.values()].filter((l) => !l.revoked);
+    assert.equal(activeAfterWeb.length, 2);
+
+    // 3. Open via MCP 5 times -> only 1 mcp link + 1 web link + 1 share link remain active
+    const patRes = await app.request('/api/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ name: 'Recycle MCP', scopes: ['designs:write'] }),
+    });
+    const pat = ((await patRes.json()) as { token: string }).token;
+    const initRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pat}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+    });
+    const sid = initRes.headers.get('mcp-session-id')!;
+
+    for (let i = 0; i < 5; i++) {
+      const openRes = await app.request('/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pat}`, 'Mcp-Session-Id': sid },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: i + 10,
+          method: 'tools/call',
+          params: { name: 'hub_open_file', arguments: { fileId: file.id, access: 'edit' } },
+        }),
+      });
+      assert.equal(openRes.status, 200);
+    }
+    const activeAfterMcp = [...bridge.links.values()].filter((l) => !l.revoked);
+    assert.equal(activeAfterMcp.length, 3);
+
+    // 4. DELETE /mcp revokes the MCP session's link automatically -> back to 2 (1 web + 1 share)
+    const delRes = await app.request('/mcp', {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${pat}`, 'Mcp-Session-Id': sid },
+    });
+    assert.equal(delRes.status, 204);
+    const activeAfterDelete = [...bridge.links.values()].filter((l) => !l.revoked);
+    assert.equal(activeAfterDelete.length, 2);
+  } finally {
+    await sessionManager.shutdown();
+  }
+});

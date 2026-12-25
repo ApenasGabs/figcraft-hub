@@ -111,6 +111,7 @@ function migrate(db: Database.Database): void {
       figcraft_link_id TEXT NOT NULL,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       access TEXT NOT NULL CHECK (access IN ('edit', 'comment', 'view')),
+      purpose TEXT NOT NULL DEFAULT 'session',
       expires_at TEXT NOT NULL,
       created_at TEXT NOT NULL,
       revoked_at TEXT
@@ -194,6 +195,12 @@ function migrate(db: Database.Database): void {
   }
   if (!colNames.has('deleted_at')) {
     db.exec('ALTER TABLE files ADD COLUMN deleted_at TEXT');
+  }
+
+  const linkColumns = db.prepare('PRAGMA table_info(active_links)').all() as Array<{ name: string }>;
+  const linkColNames = new Set(linkColumns.map((c) => c.name));
+  if (!linkColNames.has('purpose')) {
+    db.exec("ALTER TABLE active_links ADD COLUMN purpose TEXT NOT NULL DEFAULT 'session'");
   }
 
   const inviteColumns = db.prepare('PRAGMA table_info(team_invites)').all() as Array<{ name: string }>;
