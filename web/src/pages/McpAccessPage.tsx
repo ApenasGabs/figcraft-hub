@@ -111,7 +111,7 @@ export function McpAccessPage({ user, onBack }: Props) {
   function handleSelectPreset(presetId: string) {
     setClientPreset(presetId);
     const preset = OAUTH_PRESETS.find((p) => p.id === presetId);
-    if (preset && preset.id !== 'custom') {
+    if (preset) {
       setClientName(preset.name);
       setClientRedirectUri(preset.redirectUri);
     }
@@ -421,11 +421,11 @@ export function McpAccessPage({ user, onBack }: Props) {
           ) : (
             <div className="divide-y divide-zinc-800/80 border border-zinc-800 rounded-xl overflow-hidden">
               {clients.map((cl) => (
-                <div key={cl.clientId} className="px-4 py-3 flex items-center justify-between gap-3 bg-zinc-950/40">
+                <div key={cl.clientId} className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-zinc-950/40">
                   <div className="min-w-0 space-y-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-sm font-medium">{cl.clientName}</span>
-                      <code className="text-xs text-indigo-300 bg-zinc-900 px-2 py-0.5 rounded">{cl.clientId}</code>
+                      <code className="text-xs text-indigo-300 bg-zinc-900 px-2 py-0.5 rounded break-all">{cl.clientId}</code>
                     </div>
                     <div className="text-xs text-zinc-500 truncate">
                       Callback: {cl.redirectUris.join(', ')}
