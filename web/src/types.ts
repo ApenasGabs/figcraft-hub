@@ -128,6 +128,16 @@ export interface OAuthGrantSummary {
   lastExpiresAt: string;
 }
 
+export interface OAuthClientRecord {
+  clientId: string;
+  clientName: string;
+  redirectUris: string[];
+  grantTypes: string[];
+  tokenEndpointAuthMethod: 'none' | 'client_secret_post' | 'client_secret_basic';
+  scope: string;
+  createdAt: string;
+}
+
 export interface OAuthAuthorizeInfo {
   client: {
     clientId: string;

@@ -492,6 +492,39 @@ export function revokeOAuthToken(db: Database.Database, token: string): void {
   }
 }
 
+export function listOAuthClients(db: Database.Database): OAuthClientRecord[] {
+  const rows = db
+    .prepare(
+      `SELECT client_id, client_name, redirect_uris, grant_types, token_endpoint_auth_method, scope, created_at
+       FROM oauth_clients
+       ORDER BY created_at DESC`
+    )
+    .all() as Array<{
+    client_id: string;
+    client_name: string;
+    redirect_uris: string;
+    grant_types: string;
+    token_endpoint_auth_method: 'none' | 'client_secret_post' | 'client_secret_basic';
+    scope: string;
+    created_at: string;
+  }>;
+
+  return rows.map((row) => ({
+    clientId: row.client_id,
+    clientName: row.client_name,
+    redirectUris: JSON.parse(row.redirect_uris) as string[],
+    grantTypes: JSON.parse(row.grant_types) as string[],
+    tokenEndpointAuthMethod: row.token_endpoint_auth_method,
+    scope: row.scope,
+    createdAt: row.created_at,
+  }));
+}
+
+export function deleteOAuthClient(db: Database.Database, clientId: string): boolean {
+  const res = db.prepare('DELETE FROM oauth_clients WHERE client_id = ?').run(clientId);
+  return res.changes > 0;
+}
+
 export function listUserOAuthGrants(db: Database.Database, userId: string): OAuthGrantSummary[] {
   const nowIso = new Date().toISOString();
   const rows = db
