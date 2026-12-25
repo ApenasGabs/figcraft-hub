@@ -3,6 +3,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 
 export type TeamRole = 'owner' | 'admin' | 'editor' | 'commenter' | 'viewer';
+export type ProjectRole = 'editor' | 'commenter' | 'viewer';
 
 export function openDatabase(dbPath: string): Database.Database {
   if (dbPath !== ':memory:') {
@@ -54,6 +55,7 @@ function migrate(db: Database.Database): void {
     CREATE TABLE IF NOT EXISTS team_invites (
       id TEXT PRIMARY KEY,
       team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+      project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
       token TEXT NOT NULL UNIQUE,
       email TEXT COLLATE NOCASE,
       role TEXT NOT NULL CHECK (role IN ('admin', 'editor', 'commenter', 'viewer')),
@@ -75,6 +77,16 @@ function migrate(db: Database.Database): void {
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_projects_team ON projects(team_id);
+
+    CREATE TABLE IF NOT EXISTS project_members (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      role TEXT NOT NULL CHECK (role IN ('editor', 'commenter', 'viewer')),
+      added_by TEXT REFERENCES users(id),
+      joined_at TEXT NOT NULL,
+      PRIMARY KEY (project_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_project_members_user ON project_members(user_id);
 
     CREATE TABLE IF NOT EXISTS files (
       id TEXT PRIMARY KEY,
@@ -183,4 +195,11 @@ function migrate(db: Database.Database): void {
   if (!colNames.has('deleted_at')) {
     db.exec('ALTER TABLE files ADD COLUMN deleted_at TEXT');
   }
+
+  const inviteColumns = db.prepare('PRAGMA table_info(team_invites)').all() as Array<{ name: string }>;
+  const inviteColNames = new Set(inviteColumns.map((c) => c.name));
+  if (!inviteColNames.has('project_id')) {
+    db.exec('ALTER TABLE team_invites ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE CASCADE');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_team_invites_project ON team_invites(project_id)');
 }

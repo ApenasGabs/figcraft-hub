@@ -1,4 +1,5 @@
 export type TeamRole = 'owner' | 'admin' | 'editor' | 'commenter' | 'viewer';
+export type ProjectRole = 'editor' | 'commenter' | 'viewer';
 
 export interface User {
   id: string;
@@ -13,6 +14,7 @@ export interface Team {
   name: string;
   slug: string;
   role: TeamRole;
+  accessScope?: 'team' | 'project';
   memberCount: number;
   projectCount: number;
   fileCount: number;
@@ -42,9 +44,30 @@ export interface Project {
   teamId: string;
   name: string;
   description: string;
+  role?: TeamRole;
   fileCount: number;
+  projectMemberCount?: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ProjectMember {
+  id: string;
+  name: string;
+  email: string;
+  role: ProjectRole;
+  joinedAt: string;
+}
+
+export interface ProjectInvite {
+  id: string;
+  projectId?: string;
+  token: string;
+  email: string | null;
+  role: ProjectRole;
+  expiresAt: string;
+  createdAt?: string;
+  inviteUrl?: string;
 }
 
 export interface DesignFile {

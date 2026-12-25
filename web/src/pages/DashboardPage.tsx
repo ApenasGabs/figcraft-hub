@@ -13,6 +13,7 @@ import {
   LayoutGrid,
   Layers,
   List,
+  Lock,
   LogOut,
   Menu,
   Pencil,
@@ -27,6 +28,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { MembersModal } from '../components/MembersModal';
+import { ProjectMembersModal } from '../components/ProjectMembersModal';
 import { ShareFileModal } from '../components/ShareFileModal';
 import type { DesignFile, Project, Team, User } from '../types';
 
@@ -109,6 +111,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [showMembers, setShowMembers] = useState(false);
+  const [managingProject, setManagingProject] = useState<Project | null>(null);
   const [sharingFile, setSharingFile] = useState<DesignFile | null>(null);
   const [movingFile, setMovingFile] = useState<DesignFile | null>(null);
   const [moveTargetProjectId, setMoveTargetProjectId] = useState('');
@@ -132,14 +135,29 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
     [projects, activeProjectId, isVirtualSection]
   );
 
-  const canEdit = activeTeam ? ['owner', 'admin', 'editor'].includes(activeTeam.role) : false;
-  const maxAccess: 'view' | 'comment' | 'edit' = !activeTeam
-    ? 'view'
-    : ['owner', 'admin', 'editor'].includes(activeTeam.role)
-      ? 'edit'
-      : activeTeam.role === 'commenter'
-        ? 'comment'
-        : 'view';
+  const isProjectGuest = activeTeam?.accessScope === 'project';
+  const canManageTeam = Boolean(activeTeam && !isProjectGuest && ['owner', 'admin'].includes(activeTeam.role));
+  const canCreateProject = Boolean(activeTeam && !isProjectGuest && ['owner', 'admin', 'editor'].includes(activeTeam.role));
+  const editableProjects = useMemo(
+    () => projects.filter((p) => {
+      const r = p.role ?? activeTeam?.role ?? null;
+      return Boolean(r && ['owner', 'admin', 'editor'].includes(r));
+    }),
+    [projects, activeTeam?.role]
+  );
+  const effectiveRole = activeProject?.role ?? activeTeam?.role ?? null;
+  const canEdit = effectiveRole ? ['owner', 'admin', 'editor'].includes(effectiveRole) : false;
+
+  function roleForProject(projectId: string) {
+    return projects.find((p) => p.id === projectId)?.role ?? activeTeam?.role ?? null;
+  }
+
+  function accessForRole(role: string | null): 'view' | 'comment' | 'edit' {
+    if (!role) return 'view';
+    if (['owner', 'admin', 'editor'].includes(role)) return 'edit';
+    if (role === 'commenter') return 'comment';
+    return 'view';
+  }
 
   useEffect(() => {
     if (!movingFile && !confirmAction) return;
@@ -305,9 +323,9 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
   }
 
   async function handleCreateFile() {
-    const targetProjectId = isVirtualSection ? projects[0]?.id : activeProjectId;
+    const targetProjectId = isVirtualSection ? editableProjects[0]?.id : activeProjectId;
     if (!targetProjectId) {
-      setError('Crie um projeto antes de criar um design.');
+      setError('Nenhum projeto editável disponível para criar um design.');
       return;
     }
     const name = window.prompt('Nome do novo design:', 'Sem título');
@@ -322,9 +340,9 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
 
   async function handleUploadFile(file: File | undefined) {
     if (!file || !activeTeamId) return;
-    const targetProjectId = isVirtualSection ? projects[0]?.id : activeProjectId;
+    const targetProjectId = isVirtualSection ? editableProjects[0]?.id : activeProjectId;
     if (!targetProjectId) {
-      setError('Crie um projeto antes de importar um arquivo.');
+      setError('Nenhum projeto editável disponível para importar um arquivo.');
       return;
     }
     try {
@@ -390,9 +408,11 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
   function renderFileActions(file: DesignFile, compact: boolean) {
     const pad = compact ? 'p-2' : 'p-1.5';
     const icon = compact ? 'h-4 w-4' : 'h-3.5 w-3.5';
+    const fileRole = roleForProject(file.projectId);
+    const fileCanEdit = Boolean(fileRole && ['owner', 'admin', 'editor'].includes(fileRole));
 
     if (activeProjectId === 'trash') {
-      if (!canEdit) return null;
+      if (!fileCanEdit) return null;
       return (
         <div className="flex items-center gap-1 shrink-0">
           <button
@@ -428,11 +448,11 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
         >
           <Share2 className={icon} />
         </button>
-        {canEdit && projects.length > 1 && (
+        {fileCanEdit && editableProjects.length > 1 && (
           <button
             type="button"
             onClick={() => {
-              const fallbackTarget = projects.find((p) => p.id !== file.projectId)?.id || file.projectId;
+              const fallbackTarget = editableProjects.find((p) => p.id !== file.projectId)?.id || file.projectId;
               setMoveTargetProjectId(fallbackTarget);
               setMoveError(null);
               setMovingFile(file);
@@ -444,7 +464,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
             <FolderInput className={icon} />
           </button>
         )}
-        {canEdit && (
+        {fileCanEdit && (
           <>
             <button
               type="button"
@@ -524,7 +544,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
             </option>
           ))}
         </select>
-        {activeTeam && (
+        {activeTeam && !isProjectGuest && (
           <button
             type="button"
             onClick={() => setShowMembers(true)}
@@ -589,7 +609,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
         <div>
           <div className="flex items-center justify-between px-2 mb-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">Projetos</span>
-            {canEdit && (
+            {canCreateProject && (
               <button
                 type="button"
                 onClick={handleCreateProject}
@@ -698,7 +718,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
               </h1>
               <p className="text-xs text-zinc-400 truncate">
                 {activeTeam
-                  ? `${activeTeam.name} · Papel: ${activeTeam.role}`
+                  ? `${activeTeam.name} · Papel: ${effectiveRole || activeTeam.role}${isProjectGuest ? ' (somente projeto)' : ''}`
                   : loading
                     ? 'Carregando...'
                     : 'Sem times ativos'}
@@ -762,7 +782,19 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
               </button>
             </div>
 
-            {canEdit && activeProjectId === 'trash' && files.length > 0 && (
+            {canManageTeam && activeProject && (
+              <button
+                type="button"
+                onClick={() => setManagingProject(activeProject)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 hover:bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 transition cursor-pointer shrink-0"
+              >
+                <Lock className="h-3.5 w-3.5 text-indigo-400" />
+                <span>
+                  Acesso{activeProject.projectMemberCount ? ` (${activeProject.projectMemberCount})` : ''}
+                </span>
+              </button>
+            )}
+            {canEdit && !isProjectGuest && activeProjectId === 'trash' && files.length > 0 && (
               <button
                 type="button"
                 onClick={() => setConfirmAction({ kind: 'empty-trash', count: files.length })}
@@ -973,11 +1005,21 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
         />
       )}
 
+      {managingProject && activeTeam && (
+        <ProjectMembersModal
+          project={managingProject}
+          onClose={() => {
+            setManagingProject(null);
+            loadTeamContent(activeTeam.id, activeProjectId);
+          }}
+        />
+      )}
+
       {sharingFile && (
         <ShareFileModal
           fileId={sharingFile.id}
           fileName={sharingFile.name}
-          maxAccess={maxAccess}
+          maxAccess={accessForRole(roleForProject(sharingFile.projectId))}
           onClose={() => setSharingFile(null)}
         />
       )}
@@ -1029,7 +1071,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
                 onChange={(e) => setMoveTargetProjectId(e.target.value)}
                 className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:border-indigo-500"
               >
-                {projects.map((p) => (
+                {editableProjects.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
                     {p.id === movingFile.projectId ? ' (atual)' : ''}
