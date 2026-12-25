@@ -100,8 +100,8 @@ export function createMcpRoutes(sessionManager: McpSessionManager) {
               },
               instructions:
                 typeof upstreamResult.instructions === 'string'
-                  ? `FigCraft Hub Remote MCP. Use hub_list_teams / hub_list_projects / hub_list_files / hub_open_file para abrir designs do Hub antes de usar as tools do editor.\n\n${upstreamResult.instructions}`
-                  : 'FigCraft Hub Remote MCP. Use hub_list_teams, hub_list_projects, hub_list_files e hub_open_file para abrir designs.',
+                  ? `FigCraft Hub Remote MCP. Use hub_list_teams, hub_list_projects, hub_list_files (com search/sort), hub_open_file, hub_share_file e hub_publish_file para navegar e gerenciar arquivos do Hub. Após abrir um arquivo com hub_open_file, use inspect_document, get_node, screenshot e run_command — incluindo version.list/file.saveVersion (histórico), branch.list/branch.create (branches), variable.list/variable.export/variable.import (variáveis/tokens), style.list (estilos locais), component.list/component.properties (componentes), comment.list/comment.add (comentários), proto.link/proto.flow.add (protótipo) e collab.peers (presença ao vivo).\n\n${upstreamResult.instructions}`
+                  : 'FigCraft Hub Remote MCP. Use hub_list_teams, hub_list_projects, hub_list_files (com search/sort), hub_open_file, hub_share_file e hub_publish_file. Comandos de versões, branches, variáveis, estilos, componentes, comentários, protótipo e presença estão disponíveis via run_command.',
             },
           },
         };
