@@ -485,3 +485,188 @@ test('share links respect RBAC and moving files validates team ownership', async
   });
   assert.equal(afterDelThumbRes.status, 404);
 });
+
+test('project-level RBAC isolates guest access to a single project and revokes links on change/removal', async () => {
+  const { app, db } = createTestContext({ INVITE_ONLY: 'true' });
+
+  // 1. Owner registers (first user allowed even with INVITE_ONLY=true)
+  const ownerReg = await app.request('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Gabriel',
+      email: 'owner@test.local',
+      password: 'Password123!',
+    }),
+  });
+  assert.equal(ownerReg.status, 201);
+  const ownerCookie = extractCookie(ownerReg);
+
+  const teamsRes = await app.request('/api/teams', { headers: { Cookie: ownerCookie } });
+  const { teams } = (await teamsRes.json()) as { teams: Array<{ id: string }> };
+  const teamId = teams[0].id;
+
+  // 2. Create two projects: OpenScale (shared) and Secret (isolated)
+  const openScaleRes = await app.request(`/api/teams/${teamId}/projects`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ name: 'OpenScale' }),
+  });
+  assert.equal(openScaleRes.status, 201);
+  const openScaleProject = ((await openScaleRes.json()) as { project: { id: string } }).project;
+
+  const secretRes = await app.request(`/api/teams/${teamId}/projects`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ name: 'SecretProject' }),
+  });
+  assert.equal(secretRes.status, 201);
+  const secretProject = ((await secretRes.json()) as { project: { id: string } }).project;
+
+  const openScaleFileRes = await app.request(`/api/projects/${openScaleProject.id}/files`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ name: 'OpenScale UI v1' }),
+  });
+  assert.equal(openScaleFileRes.status, 201);
+  const openScaleFile = ((await openScaleFileRes.json()) as { file: { id: string } }).file;
+
+  const secretFileRes = await app.request(`/api/projects/${secretProject.id}/files`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ name: 'Top Secret Design' }),
+  });
+  assert.equal(secretFileRes.status, 201);
+  const secretFile = ((await secretFileRes.json()) as { file: { id: string } }).file;
+
+  // 3. Create project-scoped invite for Muse as commenter
+  const inviteRes = await app.request(`/api/projects/${openScaleProject.id}/invites`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({
+      email: 'muse-ux-reviewer@apenasgabs.dev',
+      role: 'commenter',
+    }),
+  });
+  assert.equal(inviteRes.status, 201);
+  const { invite } = (await inviteRes.json()) as { invite: { token: string; projectId: string } };
+  assert.equal(invite.projectId, openScaleProject.id);
+
+  // 4. Muse registers with the project invite token
+  const museReg = await app.request('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Muse UX Reviewer',
+      email: 'muse-ux-reviewer@apenasgabs.dev',
+      password: 'MusePassword123!',
+      inviteToken: invite.token,
+    }),
+  });
+  assert.equal(museReg.status, 201);
+  const museCookie = extractCookie(museReg);
+  const museUser = ((await museReg.json()) as { user: { id: string } }).user;
+
+  // 5. Muse sees the team as project-scoped with only 1 project and 1 file
+  const museTeamsRes = await app.request('/api/teams', { headers: { Cookie: museCookie } });
+  assert.equal(museTeamsRes.status, 200);
+  const museTeams = ((await museTeamsRes.json()) as {
+    teams: Array<{ id: string; role: string; accessScope: string; projectCount: number; fileCount: number }>;
+  }).teams;
+  assert.equal(museTeams.length, 1);
+  assert.equal(museTeams[0].id, teamId);
+  assert.equal(museTeams[0].accessScope, 'project');
+  assert.equal(museTeams[0].role, 'commenter');
+  assert.equal(museTeams[0].projectCount, 1);
+  assert.equal(museTeams[0].fileCount, 1);
+
+  const museProjectsRes = await app.request(`/api/teams/${teamId}/projects`, { headers: { Cookie: museCookie } });
+  assert.equal(museProjectsRes.status, 200);
+  const museProjects = ((await museProjectsRes.json()) as { projects: Array<{ id: string; role: string }> }).projects;
+  assert.equal(museProjects.length, 1);
+  assert.equal(museProjects[0].id, openScaleProject.id);
+  assert.equal(museProjects[0].role, 'commenter');
+
+  const museRecentRes = await app.request(`/api/teams/${teamId}/files/recent`, { headers: { Cookie: museCookie } });
+  assert.equal(museRecentRes.status, 200);
+  const museRecent = ((await museRecentRes.json()) as { files: Array<{ id: string }> }).files;
+  assert.deepEqual(
+    museRecent.map((f) => f.id),
+    [openScaleFile.id]
+  );
+
+  // 6. Secret project & file are strictly forbidden
+  const forbiddenProjRes = await app.request(`/api/projects/${secretProject.id}/files`, {
+    headers: { Cookie: museCookie },
+  });
+  assert.equal(forbiddenProjRes.status, 403);
+
+  const forbiddenFileRes = await app.request(`/api/files/${secretFile.id}`, {
+    headers: { Cookie: museCookie },
+  });
+  assert.equal(forbiddenFileRes.status, 403);
+
+  // 7. Muse opens OpenScale file session with 'comment' access and cannot mutate files
+  const sessionRes = await app.request(`/api/files/${openScaleFile.id}/session`, {
+    method: 'POST',
+    headers: { Cookie: museCookie },
+  });
+  assert.equal(sessionRes.status, 200);
+  const sessionData = (await sessionRes.json()) as { role: string; access: string };
+  assert.equal(sessionData.role, 'commenter');
+  assert.equal(sessionData.access, 'comment');
+
+  const forbiddenCreate = await app.request(`/api/projects/${openScaleProject.id}/files`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: museCookie },
+    body: JSON.stringify({ name: 'Should fail' }),
+  });
+  assert.equal(forbiddenCreate.status, 403);
+
+  const forbiddenRename = await app.request(`/api/files/${openScaleFile.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: museCookie },
+    body: JSON.stringify({ name: 'Hacked' }),
+  });
+  assert.equal(forbiddenRename.status, 403);
+
+  // 8. Downgrade to viewer revokes existing active links
+  const downgradeRes = await app.request(`/api/projects/${openScaleProject.id}/members/${museUser.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ role: 'viewer' }),
+  });
+  assert.equal(downgradeRes.status, 200);
+
+  const activeLinksAfterDowngrade = db
+    .prepare('SELECT COUNT(*) as count FROM active_links WHERE user_id = ? AND revoked_at IS NULL')
+    .get(museUser.id) as { count: number };
+  assert.equal(activeLinksAfterDowngrade.count, 0);
+
+  // 9. Remove from project revokes access completely
+  const removeRes = await app.request(`/api/projects/${openScaleProject.id}/members/${museUser.id}`, {
+    method: 'DELETE',
+    headers: { Cookie: ownerCookie },
+  });
+  assert.equal(removeRes.status, 200);
+
+  const afterRemoveFileRes = await app.request(`/api/files/${openScaleFile.id}`, {
+    headers: { Cookie: museCookie },
+  });
+  assert.equal(afterRemoveFileRes.status, 403);
+
+  // 10. Re-add existing account directly as editor on OpenScale only
+  const addDirectRes = await app.request(`/api/projects/${openScaleProject.id}/members`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ email: 'muse-ux-reviewer@apenasgabs.dev', role: 'editor' }),
+  });
+  assert.equal(addDirectRes.status, 201);
+
+  const moveForbiddenRes = await app.request(`/api/files/${openScaleFile.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: museCookie },
+    body: JSON.stringify({ projectId: secretProject.id }),
+  });
+  assert.equal(moveForbiddenRes.status, 403);
+});

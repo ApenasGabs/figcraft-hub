@@ -76,12 +76,20 @@ export function createAuthRoutes() {
       isFirstUser = userCount === 0;
 
       let validInvite:
-        | { id: string; team_id: string; role: string; email: string | null; expires_at: string; accepted_at: string | null }
+        | {
+            id: string;
+            team_id: string;
+            project_id: string | null;
+            role: string;
+            email: string | null;
+            expires_at: string;
+            accepted_at: string | null;
+          }
         | undefined;
 
       if (inviteToken) {
         validInvite = db
-          .prepare('SELECT id, team_id, role, email, expires_at, accepted_at FROM team_invites WHERE token = ?')
+          .prepare('SELECT id, team_id, project_id, role, email, expires_at, accepted_at FROM team_invites WHERE token = ?')
           .get(inviteToken) as typeof validInvite;
         if (!validInvite || validInvite.accepted_at || new Date(validInvite.expires_at).getTime() <= Date.now()) {
           throw new RegisterValidationError(400, 'Convite inválido ou expirado');
@@ -112,9 +120,19 @@ export function createAuthRoutes() {
         if (updated.changes !== 1) {
           throw new RegisterValidationError(400, 'Convite já utilizado');
         }
-        db.prepare(
-          'INSERT OR IGNORE INTO team_members (team_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
-        ).run(validInvite.team_id, userId, validInvite.role, now);
+        if (validInvite.project_id) {
+          const projectRole =
+            validInvite.role === 'editor' || validInvite.role === 'commenter' || validInvite.role === 'viewer'
+              ? validInvite.role
+              : 'viewer';
+          db.prepare(
+            'INSERT OR IGNORE INTO project_members (project_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
+          ).run(validInvite.project_id, userId, projectRole, now);
+        } else {
+          db.prepare(
+            'INSERT OR IGNORE INTO team_members (team_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
+          ).run(validInvite.team_id, userId, validInvite.role, now);
+        }
       } else {
         const teamId = generateId();
         const projectId = generateId();

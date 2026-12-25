@@ -5,6 +5,8 @@ import {
   canManageTeam,
   generateId,
   generateToken,
+  getHighestProjectRoleInTeam,
+  getProjectMemberRole,
   getTeamMemberRole,
   slugify,
 } from '../auth/service.js';
@@ -62,9 +64,10 @@ export function createTeamRoutes() {
     if (!user) return c.json({ error: 'Não autenticado' }, 401);
 
     const db = c.get('db');
-    const teams = db
+    const teamRows = db
       .prepare(
         `SELECT t.id, t.name, t.slug, t.created_at as createdAt, tm.role,
+                'team' as accessScope,
                 (SELECT COUNT(*) FROM team_members m WHERE m.team_id = t.id) as memberCount,
                 (SELECT COUNT(*) FROM projects p WHERE p.team_id = t.id) as projectCount,
                 (SELECT COUNT(*) FROM files f WHERE f.team_id = t.id AND f.archived_at IS NULL AND f.deleted_at IS NULL) as fileCount
@@ -73,9 +76,47 @@ export function createTeamRoutes() {
          WHERE tm.user_id = ?
          ORDER BY t.created_at ASC`
       )
-      .all(user.id);
+      .all(user.id) as Array<{
+      id: string;
+      name: string;
+      slug: string;
+      createdAt: string;
+      role: string;
+      accessScope: 'team' | 'project';
+      memberCount: number;
+      projectCount: number;
+      fileCount: number;
+    }>;
 
-    return c.json({ teams });
+    const projectOnlyTeams = db
+      .prepare(
+        `SELECT DISTINCT t.id, t.name, t.slug, t.created_at as createdAt,
+                (SELECT COUNT(*) FROM project_members pm2 JOIN projects p2 ON p2.id = pm2.project_id WHERE p2.team_id = t.id AND pm2.user_id = ?) as projectCount,
+                (SELECT COUNT(*) FROM files f JOIN project_members pm3 ON pm3.project_id = f.project_id WHERE f.team_id = t.id AND pm3.user_id = ? AND f.archived_at IS NULL AND f.deleted_at IS NULL) as fileCount
+         FROM teams t
+         JOIN projects p ON p.team_id = t.id
+         JOIN project_members pm ON pm.project_id = p.id
+         WHERE pm.user_id = ?
+           AND NOT EXISTS (SELECT 1 FROM team_members tm WHERE tm.team_id = t.id AND tm.user_id = ?)
+         ORDER BY t.created_at ASC`
+      )
+      .all(user.id, user.id, user.id, user.id) as Array<{
+      id: string;
+      name: string;
+      slug: string;
+      createdAt: string;
+      projectCount: number;
+      fileCount: number;
+    }>;
+
+    const extraTeams = projectOnlyTeams.map((t) => ({
+      ...t,
+      role: getHighestProjectRoleInTeam(db, t.id, user.id) ?? 'viewer',
+      accessScope: 'project' as const,
+      memberCount: 0,
+    }));
+
+    return c.json({ teams: [...teamRows, ...extraTeams] });
   });
 
   app.post('/', async (c) => {
@@ -200,7 +241,7 @@ export function createTeamRoutes() {
           .prepare(
             `SELECT id, token, email, role, expires_at as expiresAt, created_at as createdAt
              FROM team_invites
-             WHERE team_id = ? AND accepted_at IS NULL AND expires_at > ?
+             WHERE team_id = ? AND project_id IS NULL AND accepted_at IS NULL AND expires_at > ?
              ORDER BY created_at DESC`
           )
           .all(teamId, new Date().toISOString())
@@ -319,9 +360,18 @@ export function createTeamRoutes() {
     const token = c.req.param('token');
     const db = c.get('db');
     const invite = db
-      .prepare('SELECT id, team_id, email, role, expires_at, accepted_at FROM team_invites WHERE token = ?')
+      .prepare('SELECT id, team_id, project_id, email, role, created_by, expires_at, accepted_at FROM team_invites WHERE token = ?')
       .get(token) as
-      | { id: string; team_id: string; email: string | null; role: string; expires_at: string; accepted_at: string | null }
+      | {
+          id: string;
+          team_id: string;
+          project_id: string | null;
+          email: string | null;
+          role: string;
+          created_by: string;
+          expires_at: string;
+          accepted_at: string | null;
+        }
       | undefined;
 
     if (!invite || invite.accepted_at || new Date(invite.expires_at).getTime() <= Date.now()) {
@@ -331,8 +381,11 @@ export function createTeamRoutes() {
       return c.json({ error: 'Este convite foi emitido para outro e-mail' }, 403);
     }
 
-    // Do not burn the invite if the user is already a member of this team
-    if (getTeamMemberRole(db, invite.team_id, user.id)) {
+    if (invite.project_id) {
+      if (getTeamMemberRole(db, invite.team_id, user.id) || getProjectMemberRole(db, invite.project_id, user.id)) {
+        return c.json({ ok: true, teamId: invite.team_id, projectId: invite.project_id, alreadyMember: true });
+      }
+    } else if (getTeamMemberRole(db, invite.team_id, user.id)) {
       return c.json({ ok: true, teamId: invite.team_id, alreadyMember: true });
     }
 
@@ -344,9 +397,19 @@ export function createTeamRoutes() {
       if (updated.changes !== 1) {
         return false;
       }
-      db.prepare(
-        'INSERT OR IGNORE INTO team_members (team_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
-      ).run(invite.team_id, user.id, invite.role, now);
+      if (invite.project_id) {
+        const projectRole =
+          invite.role === 'editor' || invite.role === 'commenter' || invite.role === 'viewer'
+            ? invite.role
+            : 'viewer';
+        db.prepare(
+          'INSERT OR IGNORE INTO project_members (project_id, user_id, role, added_by, joined_at) VALUES (?, ?, ?, ?, ?)'
+        ).run(invite.project_id, user.id, projectRole, invite.created_by, now);
+      } else {
+        db.prepare(
+          'INSERT OR IGNORE INTO team_members (team_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
+        ).run(invite.team_id, user.id, invite.role, now);
+      }
       return true;
     });
 
@@ -354,7 +417,7 @@ export function createTeamRoutes() {
       return c.json({ error: 'Convite já utilizado' }, 400);
     }
 
-    return c.json({ ok: true, teamId: invite.team_id });
+    return c.json({ ok: true, teamId: invite.team_id, ...(invite.project_id ? { projectId: invite.project_id } : {}) });
   });
 
   return app;

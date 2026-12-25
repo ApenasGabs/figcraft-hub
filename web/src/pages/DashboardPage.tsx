@@ -12,6 +12,7 @@ import {
   LayoutGrid,
   Layers,
   List,
+  Lock,
   LogOut,
   Menu,
   Pencil,
@@ -26,6 +27,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { MembersModal } from '../components/MembersModal';
+import { ProjectMembersModal } from '../components/ProjectMembersModal';
 import { ShareFileModal } from '../components/ShareFileModal';
 import type { DesignFile, Project, Team, User } from '../types';
 
@@ -107,6 +109,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [showMembers, setShowMembers] = useState(false);
+  const [managingProject, setManagingProject] = useState<Project | null>(null);
   const [sharingFile, setSharingFile] = useState<DesignFile | null>(null);
   const [movingFile, setMovingFile] = useState<DesignFile | null>(null);
   const [moveTargetProjectId, setMoveTargetProjectId] = useState('');
@@ -130,12 +133,16 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
     [projects, activeProjectId, isVirtualSection]
   );
 
-  const canEdit = activeTeam ? ['owner', 'admin', 'editor'].includes(activeTeam.role) : false;
-  const maxAccess: 'view' | 'comment' | 'edit' = !activeTeam
+  const isProjectGuest = activeTeam?.accessScope === 'project';
+  const canManageTeam = Boolean(activeTeam && !isProjectGuest && ['owner', 'admin'].includes(activeTeam.role));
+  const canCreateProject = Boolean(activeTeam && !isProjectGuest && ['owner', 'admin', 'editor'].includes(activeTeam.role));
+  const effectiveRole = activeProject?.role ?? activeTeam?.role ?? null;
+  const canEdit = effectiveRole ? ['owner', 'admin', 'editor'].includes(effectiveRole) : false;
+  const maxAccess: 'view' | 'comment' | 'edit' = !effectiveRole
     ? 'view'
-    : ['owner', 'admin', 'editor'].includes(activeTeam.role)
+    : ['owner', 'admin', 'editor'].includes(effectiveRole)
       ? 'edit'
-      : activeTeam.role === 'commenter'
+      : effectiveRole === 'commenter'
         ? 'comment'
         : 'view';
 
@@ -522,7 +529,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
             </option>
           ))}
         </select>
-        {activeTeam && (
+        {activeTeam && !isProjectGuest && (
           <button
             type="button"
             onClick={() => setShowMembers(true)}
@@ -587,7 +594,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
         <div>
           <div className="flex items-center justify-between px-2 mb-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">Projetos</span>
-            {canEdit && (
+            {canCreateProject && (
               <button
                 type="button"
                 onClick={handleCreateProject}
@@ -681,7 +688,7 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
               </h1>
               <p className="text-xs text-zinc-400 truncate">
                 {activeTeam
-                  ? `${activeTeam.name} · Papel: ${activeTeam.role}`
+                  ? `${activeTeam.name} · Papel: ${effectiveRole || activeTeam.role}${isProjectGuest ? ' (somente projeto)' : ''}`
                   : loading
                     ? 'Carregando...'
                     : 'Sem times ativos'}
@@ -745,7 +752,19 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
               </button>
             </div>
 
-            {canEdit && activeProjectId === 'trash' && files.length > 0 && (
+            {canManageTeam && activeProject && (
+              <button
+                type="button"
+                onClick={() => setManagingProject(activeProject)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 hover:bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 transition cursor-pointer shrink-0"
+              >
+                <Lock className="h-3.5 w-3.5 text-indigo-400" />
+                <span>
+                  Acesso{activeProject.projectMemberCount ? ` (${activeProject.projectMemberCount})` : ''}
+                </span>
+              </button>
+            )}
+            {canEdit && !isProjectGuest && activeProjectId === 'trash' && files.length > 0 && (
               <button
                 type="button"
                 onClick={() => setConfirmAction({ kind: 'empty-trash', count: files.length })}
@@ -952,6 +971,16 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
           onClose={() => {
             setShowMembers(false);
             loadTeams(activeTeam.id);
+          }}
+        />
+      )}
+
+      {managingProject && activeTeam && (
+        <ProjectMembersModal
+          project={managingProject}
+          onClose={() => {
+            setManagingProject(null);
+            loadTeamContent(activeTeam.id, activeProjectId);
           }}
         />
       )}

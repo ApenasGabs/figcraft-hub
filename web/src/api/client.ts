@@ -2,6 +2,9 @@ import type {
   DesignFile,
   EditorSession,
   Project,
+  ProjectInvite,
+  ProjectMember,
+  ProjectRole,
   ShareLinkResponse,
   Team,
   TeamInvite,
@@ -76,6 +79,31 @@ export const api = {
     }),
   deleteProject: (projectId: string) =>
     request<{ ok: boolean }>(`/api/projects/${projectId}`, { method: 'DELETE' }),
+  listProjectMembers: (projectId: string) =>
+    request<{
+      project: { id: string; name: string; teamId: string };
+      members: ProjectMember[];
+      invites: ProjectInvite[];
+    }>(`/api/projects/${projectId}/members`),
+  addProjectMember: (projectId: string, payload: { email: string; role: ProjectRole }) =>
+    request<{ member: ProjectMember }>(`/api/projects/${projectId}/members`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateProjectMemberRole: (projectId: string, memberId: string, role: ProjectRole) =>
+    request<{ ok: boolean; role: ProjectRole }>(`/api/projects/${projectId}/members/${memberId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    }),
+  removeProjectMember: (projectId: string, memberId: string) =>
+    request<{ ok: boolean }>(`/api/projects/${projectId}/members/${memberId}`, { method: 'DELETE' }),
+  createProjectInvite: (projectId: string, payload: { email?: string; role: ProjectRole }) =>
+    request<{ invite: ProjectInvite }>(`/api/projects/${projectId}/invites`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteProjectInvite: (projectId: string, inviteId: string) =>
+    request<{ ok: boolean }>(`/api/projects/${projectId}/invites/${inviteId}`, { method: 'DELETE' }),
 
   listRecentFiles: (teamId: string) => request<{ files: DesignFile[] }>(`/api/teams/${teamId}/files/recent`),
   listArchivedFiles: (teamId: string) => request<{ files: DesignFile[] }>(`/api/teams/${teamId}/files/archived`),

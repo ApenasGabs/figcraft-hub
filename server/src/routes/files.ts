@@ -6,6 +6,8 @@ import type { AppEnv } from '../app.js';
 import {
   canEditFiles,
   generateId,
+  getAccessibleProjectIdsInTeam,
+  getEffectiveProjectRole,
   getTeamMemberRole,
   roleToFigcraftAccess,
 } from '../auth/service.js';
@@ -76,10 +78,29 @@ export function createFileRoutes() {
 
     const teamId = c.req.param('teamId');
     const db = c.get('db');
-    if (!getTeamMemberRole(db, teamId, user.id)) {
-      return c.json({ error: 'Sem acesso a este time' }, 403);
+    const isTeamMember = Boolean(getTeamMemberRole(db, teamId, user.id));
+    if (isTeamMember) {
+      const files = db
+        .prepare(
+          `SELECT f.id, f.project_id as projectId, p.name as projectName, f.team_id as teamId,
+                  f.name, f.created_at as createdAt, f.updated_at as updatedAt,
+                  f.archived_at as archivedAt, f.deleted_at as deletedAt, u.name as updatedByName
+           FROM files f
+           JOIN projects p ON p.id = f.project_id
+           JOIN users u ON u.id = f.updated_by
+           WHERE f.team_id = ? AND f.archived_at IS NULL AND f.deleted_at IS NULL
+           ORDER BY f.updated_at DESC
+           LIMIT 50`
+        )
+        .all(teamId);
+      return c.json({ files });
     }
 
+    const accessibleProjectIds = getAccessibleProjectIdsInTeam(db, teamId, user.id);
+    if (accessibleProjectIds.length === 0) {
+      return c.json({ error: 'Sem acesso a este time' }, 403);
+    }
+    const placeholders = accessibleProjectIds.map(() => '?').join(', ');
     const files = db
       .prepare(
         `SELECT f.id, f.project_id as projectId, p.name as projectName, f.team_id as teamId,
@@ -88,11 +109,11 @@ export function createFileRoutes() {
          FROM files f
          JOIN projects p ON p.id = f.project_id
          JOIN users u ON u.id = f.updated_by
-         WHERE f.team_id = ? AND f.archived_at IS NULL AND f.deleted_at IS NULL
+         WHERE f.team_id = ? AND f.project_id IN (${placeholders}) AND f.archived_at IS NULL AND f.deleted_at IS NULL
          ORDER BY f.updated_at DESC
          LIMIT 50`
       )
-      .all(teamId);
+      .all(teamId, ...accessibleProjectIds);
 
     return c.json({ files });
   });
@@ -103,10 +124,28 @@ export function createFileRoutes() {
 
     const teamId = c.req.param('teamId');
     const db = c.get('db');
-    if (!getTeamMemberRole(db, teamId, user.id)) {
-      return c.json({ error: 'Sem acesso a este time' }, 403);
+    const isTeamMember = Boolean(getTeamMemberRole(db, teamId, user.id));
+    if (isTeamMember) {
+      const files = db
+        .prepare(
+          `SELECT f.id, f.project_id as projectId, p.name as projectName, f.team_id as teamId,
+                  f.name, f.created_at as createdAt, f.updated_at as updatedAt,
+                  f.archived_at as archivedAt, f.deleted_at as deletedAt, u.name as updatedByName
+           FROM files f
+           JOIN projects p ON p.id = f.project_id
+           JOIN users u ON u.id = f.updated_by
+           WHERE f.team_id = ? AND f.archived_at IS NOT NULL AND f.deleted_at IS NULL
+           ORDER BY f.archived_at DESC`
+        )
+        .all(teamId);
+      return c.json({ files });
     }
 
+    const accessibleProjectIds = getAccessibleProjectIdsInTeam(db, teamId, user.id);
+    if (accessibleProjectIds.length === 0) {
+      return c.json({ error: 'Sem acesso a este time' }, 403);
+    }
+    const placeholders = accessibleProjectIds.map(() => '?').join(', ');
     const files = db
       .prepare(
         `SELECT f.id, f.project_id as projectId, p.name as projectName, f.team_id as teamId,
@@ -115,10 +154,10 @@ export function createFileRoutes() {
          FROM files f
          JOIN projects p ON p.id = f.project_id
          JOIN users u ON u.id = f.updated_by
-         WHERE f.team_id = ? AND f.archived_at IS NOT NULL AND f.deleted_at IS NULL
+         WHERE f.team_id = ? AND f.project_id IN (${placeholders}) AND f.archived_at IS NOT NULL AND f.deleted_at IS NULL
          ORDER BY f.archived_at DESC`
       )
-      .all(teamId);
+      .all(teamId, ...accessibleProjectIds);
 
     return c.json({ files });
   });
@@ -129,10 +168,28 @@ export function createFileRoutes() {
 
     const teamId = c.req.param('teamId');
     const db = c.get('db');
-    if (!getTeamMemberRole(db, teamId, user.id)) {
-      return c.json({ error: 'Sem acesso a este time' }, 403);
+    const isTeamMember = Boolean(getTeamMemberRole(db, teamId, user.id));
+    if (isTeamMember) {
+      const files = db
+        .prepare(
+          `SELECT f.id, f.project_id as projectId, p.name as projectName, f.team_id as teamId,
+                  f.name, f.created_at as createdAt, f.updated_at as updatedAt,
+                  f.archived_at as archivedAt, f.deleted_at as deletedAt, u.name as updatedByName
+           FROM files f
+           JOIN projects p ON p.id = f.project_id
+           JOIN users u ON u.id = f.updated_by
+           WHERE f.team_id = ? AND f.deleted_at IS NOT NULL
+           ORDER BY f.deleted_at DESC`
+        )
+        .all(teamId);
+      return c.json({ files });
     }
 
+    const accessibleProjectIds = getAccessibleProjectIdsInTeam(db, teamId, user.id);
+    if (accessibleProjectIds.length === 0) {
+      return c.json({ error: 'Sem acesso a este time' }, 403);
+    }
+    const placeholders = accessibleProjectIds.map(() => '?').join(', ');
     const files = db
       .prepare(
         `SELECT f.id, f.project_id as projectId, p.name as projectName, f.team_id as teamId,
@@ -141,10 +198,10 @@ export function createFileRoutes() {
          FROM files f
          JOIN projects p ON p.id = f.project_id
          JOIN users u ON u.id = f.updated_by
-         WHERE f.team_id = ? AND f.deleted_at IS NOT NULL
+         WHERE f.team_id = ? AND f.project_id IN (${placeholders}) AND f.deleted_at IS NOT NULL
          ORDER BY f.deleted_at DESC`
       )
-      .all(teamId);
+      .all(teamId, ...accessibleProjectIds);
 
     return c.json({ files });
   });
@@ -160,7 +217,7 @@ export function createFileRoutes() {
       | undefined;
     if (!project) return c.json({ error: 'Projeto não encontrado' }, 404);
 
-    if (!getTeamMemberRole(db, project.team_id, user.id)) {
+    if (!getEffectiveProjectRole(db, projectId, user.id)) {
       return c.json({ error: 'Sem acesso a este projeto' }, 403);
     }
 
@@ -191,7 +248,7 @@ export function createFileRoutes() {
       | undefined;
     if (!project) return c.json({ error: 'Projeto não encontrado' }, 404);
 
-    if (!canEditFiles(getTeamMemberRole(db, project.team_id, user.id))) {
+    if (!canEditFiles(getEffectiveProjectRole(db, projectId, user.id))) {
       return c.json({ error: 'Permissão insuficiente para criar arquivos' }, 403);
     }
 
@@ -248,7 +305,7 @@ export function createFileRoutes() {
       | undefined;
     if (!project) return c.json({ error: 'Projeto não encontrado' }, 404);
 
-    if (!canEditFiles(getTeamMemberRole(db, project.team_id, user.id))) {
+    if (!canEditFiles(getEffectiveProjectRole(db, projectId, user.id))) {
       return c.json({ error: 'Permissão insuficiente para importar arquivos' }, 403);
     }
 
@@ -328,7 +385,7 @@ export function createFileRoutes() {
       | undefined;
     if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
 
-    const role = getTeamMemberRole(db, row.teamId, user.id);
+    const role = getEffectiveProjectRole(db, row.projectId, user.id);
     if (!role) return c.json({ error: 'Sem acesso a este arquivo' }, 403);
 
     return c.json({ file: row, role, access: roleToFigcraftAccess(role) });
@@ -367,7 +424,7 @@ export function createFileRoutes() {
 
     if (!row || row.deletedAt) return c.json({ error: 'Arquivo não encontrado ou na lixeira' }, 404);
 
-    const role = getTeamMemberRole(db, row.teamId, user.id);
+    const role = getEffectiveProjectRole(db, row.projectId, user.id);
     if (!role) return c.json({ error: 'Sem acesso a este arquivo' }, 403);
 
     const access = roleToFigcraftAccess(role);
@@ -443,7 +500,7 @@ export function createFileRoutes() {
 
     if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
 
-    const role = getTeamMemberRole(db, row.teamId, user.id);
+    const role = getEffectiveProjectRole(db, row.projectId, user.id);
     if (!role) return c.json({ error: 'Sem acesso a este arquivo' }, 403);
 
     const rawBody = (await c.req.text()).trim();
@@ -518,7 +575,7 @@ export function createFileRoutes() {
     if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
     if (row.deleted_at) return c.json({ error: 'Restaure o arquivo da lixeira antes de editá-lo' }, 400);
 
-    if (!canEditFiles(getTeamMemberRole(db, row.team_id, user.id))) {
+    if (!canEditFiles(getEffectiveProjectRole(db, row.project_id, user.id))) {
       return c.json({ error: 'Permissão insuficiente' }, 403);
     }
 
@@ -539,6 +596,9 @@ export function createFileRoutes() {
       if (!targetProject) return c.json({ error: 'Projeto de destino não encontrado' }, 404);
       if (targetProject.team_id !== row.team_id) {
         return c.json({ error: 'O projeto de destino deve pertencer ao mesmo time' }, 400);
+      }
+      if (!canEditFiles(getEffectiveProjectRole(db, targetProject.id, user.id))) {
+        return c.json({ error: 'Permissão insuficiente no projeto de destino' }, 403);
       }
       nextProjectId = targetProject.id;
       nextProjectName = targetProject.name;
@@ -575,11 +635,11 @@ export function createFileRoutes() {
 
     const fileId = c.req.param('fileId');
     const db = c.get('db');
-    const row = db.prepare('SELECT id, team_id, deleted_at FROM files WHERE id = ?').get(fileId) as
-      | { id: string; team_id: string; deleted_at: string | null }
+    const row = db.prepare('SELECT id, team_id, project_id, deleted_at FROM files WHERE id = ?').get(fileId) as
+      | { id: string; team_id: string; project_id: string; deleted_at: string | null }
       | undefined;
     if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
-    if (!canEditFiles(getTeamMemberRole(db, row.team_id, user.id))) {
+    if (!canEditFiles(getEffectiveProjectRole(db, row.project_id, user.id))) {
       return c.json({ error: 'Permissão insuficiente' }, 403);
     }
 
@@ -637,12 +697,12 @@ export function createFileRoutes() {
     const permanent = c.req.query('permanent') === 'true';
     const db = c.get('db');
     const bridge = c.get('bridge');
-    const row = db.prepare('SELECT id, team_id, figcraft_file_id, deleted_at FROM files WHERE id = ?').get(fileId) as
-      | { id: string; team_id: string; figcraft_file_id: string; deleted_at: string | null }
+    const row = db.prepare('SELECT id, team_id, project_id, figcraft_file_id, deleted_at FROM files WHERE id = ?').get(fileId) as
+      | { id: string; team_id: string; project_id: string; figcraft_file_id: string; deleted_at: string | null }
       | undefined;
     if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
 
-    if (!canEditFiles(getTeamMemberRole(db, row.team_id, user.id))) {
+    if (!canEditFiles(getEffectiveProjectRole(db, row.project_id, user.id))) {
       return c.json({ error: 'Permissão insuficiente' }, 403);
     }
 
@@ -697,12 +757,12 @@ export function createFileRoutes() {
     if (!thumbPath) return c.json({ error: 'ID inválido' }, 400);
 
     const db = c.get('db');
-    const row = db.prepare('SELECT id, team_id FROM files WHERE id = ?').get(fileId) as
-      | { id: string; team_id: string }
+    const row = db.prepare('SELECT id, team_id, project_id FROM files WHERE id = ?').get(fileId) as
+      | { id: string; team_id: string; project_id: string }
       | undefined;
     if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
 
-    if (!getTeamMemberRole(db, row.team_id, user.id)) {
+    if (!getEffectiveProjectRole(db, row.project_id, user.id)) {
       return c.json({ error: 'Sem acesso a este arquivo' }, 403);
     }
 
@@ -731,12 +791,12 @@ export function createFileRoutes() {
     if (!thumbPath) return c.json({ error: 'ID inválido' }, 400);
 
     const db = c.get('db');
-    const row = db.prepare('SELECT id, team_id FROM files WHERE id = ?').get(fileId) as
-      | { id: string; team_id: string }
+    const row = db.prepare('SELECT id, team_id, project_id FROM files WHERE id = ?').get(fileId) as
+      | { id: string; team_id: string; project_id: string }
       | undefined;
     if (!row) return c.json({ error: 'Arquivo não encontrado' }, 404);
 
-    if (!canEditFiles(getTeamMemberRole(db, row.team_id, user.id))) {
+    if (!canEditFiles(getEffectiveProjectRole(db, row.project_id, user.id))) {
       return c.json({ error: 'Permissão insuficiente' }, 403);
     }
 
