@@ -1,6 +1,10 @@
 import type {
+  ApiTokenRecord,
   DesignFile,
   EditorSession,
+  McpScope,
+  OAuthAuthorizeInfo,
+  OAuthGrantSummary,
   Project,
   ShareLinkResponse,
   Team,
@@ -127,4 +131,39 @@ export const api = {
     }),
   openFileSession: (fileId: string) =>
     request<EditorSession>(`/api/files/${fileId}/session`, { method: 'POST' }),
+
+  listTokens: () => request<{ tokens: ApiTokenRecord[]; mcpEndpoint: string }>('/api/tokens'),
+  createToken: (payload: { name: string; scopes: McpScope[]; expiresInDays: number | null }) =>
+    request<{ token: string; record: ApiTokenRecord }>('/api/tokens', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  revokeToken: (tokenId: string) =>
+    request<{ ok: boolean }>(`/api/tokens/${encodeURIComponent(tokenId)}`, { method: 'DELETE' }),
+
+  listOAuthGrants: () => request<{ grants: OAuthGrantSummary[] }>('/api/oauth/grants'),
+  revokeOAuthGrant: (clientId: string) =>
+    request<{ ok: boolean }>(`/api/oauth/grants/${encodeURIComponent(clientId)}`, { method: 'DELETE' }),
+  getOAuthAuthorizeInfo: (params: { clientId: string; redirectUri: string; scope: string }) => {
+    const qs = new URLSearchParams({
+      client_id: params.clientId,
+      redirect_uri: params.redirectUri,
+      scope: params.scope,
+    });
+    return request<OAuthAuthorizeInfo>(`/api/oauth/authorize/info?${qs.toString()}`);
+  },
+  submitOAuthDecision: (payload: {
+    client_id: string;
+    redirect_uri: string;
+    state?: string;
+    code_challenge: string;
+    code_challenge_method: 'S256';
+    resource?: string;
+    approve: boolean;
+    scopes?: McpScope[];
+  }) =>
+    request<{ redirectTo: string }>('/api/oauth/authorize/decision', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

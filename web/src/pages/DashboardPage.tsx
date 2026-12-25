@@ -9,6 +9,7 @@ import {
   FolderInput,
   FolderKanban,
   FolderPlus,
+  KeyRound,
   LayoutGrid,
   Layers,
   List,
@@ -34,6 +35,7 @@ interface Props {
   initialNotice?: string | null;
   onDismissNotice?: () => void;
   onOpenFile: (fileId: string) => void;
+  onOpenMcpAccess: () => void;
   onLogout: () => void;
 }
 
@@ -98,7 +100,7 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
-export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile, onLogout }: Props) {
+export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile, onOpenMcpAccess, onLogout }: Props) {
   const [teams, setTeams] = useState<Team[]>([]);
   const [activeTeamId, setActiveTeamId] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -623,6 +625,21 @@ export function DashboardPage({ user, initialNotice, onDismissNotice, onOpenFile
             ))}
           </div>
         </div>
+      </div>
+
+      {/* MCP Access shortcut */}
+      <div className="px-3 pb-2">
+        <button
+          type="button"
+          onClick={() => {
+            setMobileMenuOpen(false);
+            onOpenMcpAccess();
+          }}
+          className="w-full flex items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950/70 hover:bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 transition cursor-pointer"
+        >
+          <KeyRound className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+          <span>Acesso MCP &amp; Tokens</span>
+        </button>
       </div>
 
       {/* User footer */}

@@ -3,6 +3,8 @@ import { api } from './api/client';
 import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { EditorPage } from './pages/EditorPage';
+import { McpAccessPage } from './pages/McpAccessPage';
+import { OAuthConsentPage } from './pages/OAuthConsentPage';
 import type { User } from './types';
 
 function parseRoute() {
@@ -11,6 +13,8 @@ function parseRoute() {
   const match = path.match(/^\/editor\/([^/]+)$/);
   return {
     editorFileId: match ? decodeURIComponent(match[1]) : null,
+    isOAuthConsent: path === '/oauth/consent',
+    isMcpAccess: path === '/mcp-access',
     inviteToken: params.get('invite'),
   };
 }
@@ -38,7 +42,7 @@ export function App() {
             setInviteNotice(err instanceof Error ? err.message : 'Não foi possível aceitar o convite');
           }
           window.history.replaceState({}, '', '/');
-          setRoute({ editorFileId: null, inviteToken: null });
+          setRoute({ editorFileId: null, isOAuthConsent: false, isMcpAccess: false, inviteToken: null });
         }
         setUser(res.user);
       })
@@ -68,11 +72,19 @@ export function App() {
           setUser(u);
           if (route.inviteToken) {
             window.history.replaceState({}, '', '/');
-            setRoute({ editorFileId: null, inviteToken: null });
+            setRoute({ editorFileId: null, isOAuthConsent: false, isMcpAccess: false, inviteToken: null });
           }
         }}
       />
     );
+  }
+
+  if (route.isOAuthConsent) {
+    return <OAuthConsentPage user={user} onCancelHome={() => navigate('/')} />;
+  }
+
+  if (route.isMcpAccess) {
+    return <McpAccessPage user={user} onBack={() => navigate('/')} />;
   }
 
   if (route.editorFileId) {
@@ -85,6 +97,7 @@ export function App() {
       initialNotice={inviteNotice}
       onDismissNotice={() => setInviteNotice(null)}
       onOpenFile={(fileId) => navigate(`/editor/${encodeURIComponent(fileId)}`)}
+      onOpenMcpAccess={() => navigate('/mcp-access')}
       onLogout={async () => {
         await api.logout();
         setUser(null);
