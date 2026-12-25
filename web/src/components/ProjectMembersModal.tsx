@@ -285,7 +285,7 @@ export function ProjectMembersModal({ project, onClose }: Props) {
                         <div className="font-medium text-zinc-200 truncate">
                           {inv.email || 'Link livre'} · <span className="text-indigo-300">{inv.role}</span>
                         </div>
-                        <div className="text-[11px] text-zinc-500">
+                        <div className="text-xs text-zinc-500">
                           Expira em {new Date(inv.expiresAt).toLocaleDateString('pt-BR')}
                         </div>
                       </div>

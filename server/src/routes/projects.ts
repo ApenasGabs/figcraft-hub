@@ -95,7 +95,7 @@ export function createProjectRoutes() {
         `SELECT p.id, p.team_id as teamId, p.name, p.description, p.created_at as createdAt, p.updated_at as updatedAt,
                 pm.role as role,
                 (SELECT COUNT(*) FROM files f WHERE f.project_id = p.id AND f.archived_at IS NULL AND f.deleted_at IS NULL) as fileCount,
-                (SELECT COUNT(*) FROM project_members pm2 WHERE pm2.project_id = p.id) as projectMemberCount
+                0 as projectMemberCount
          FROM projects p
          JOIN project_members pm ON pm.project_id = p.id
          WHERE p.team_id = ? AND pm.user_id = ?

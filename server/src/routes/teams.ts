@@ -296,6 +296,9 @@ export function createTeamRoutes() {
 
     await revokeUserLinksInTeam(c, teamId, memberId);
     db.prepare('DELETE FROM team_members WHERE team_id = ? AND user_id = ?').run(teamId, memberId);
+    db.prepare(
+      'DELETE FROM project_members WHERE user_id = ? AND project_id IN (SELECT id FROM projects WHERE team_id = ?)'
+    ).run(memberId, teamId);
     return c.json({ ok: true });
   });
 
@@ -409,6 +412,9 @@ export function createTeamRoutes() {
         db.prepare(
           'INSERT OR IGNORE INTO team_members (team_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
         ).run(invite.team_id, user.id, invite.role, now);
+        db.prepare(
+          'DELETE FROM project_members WHERE user_id = ? AND project_id IN (SELECT id FROM projects WHERE team_id = ?)'
+        ).run(user.id, invite.team_id);
       }
       return true;
     });

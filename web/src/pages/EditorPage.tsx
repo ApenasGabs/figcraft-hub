@@ -174,7 +174,7 @@ export function EditorPage({ fileId, userName, onBack }: Props) {
                 if (!cancelled) void runCommand('view.zoomFit');
               }, delay)
             );
-            if (session.access !== 'view') {
+            if (session.access === 'edit') {
               const thumbTimer = window.setTimeout(async () => {
                 if (cancelled) return;
                 try {

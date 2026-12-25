@@ -82,6 +82,7 @@ export function createAuthRoutes() {
             project_id: string | null;
             role: string;
             email: string | null;
+            created_by: string;
             expires_at: string;
             accepted_at: string | null;
           }
@@ -89,7 +90,7 @@ export function createAuthRoutes() {
 
       if (inviteToken) {
         validInvite = db
-          .prepare('SELECT id, team_id, project_id, role, email, expires_at, accepted_at FROM team_invites WHERE token = ?')
+          .prepare('SELECT id, team_id, project_id, role, email, created_by, expires_at, accepted_at FROM team_invites WHERE token = ?')
           .get(inviteToken) as typeof validInvite;
         if (!validInvite || validInvite.accepted_at || new Date(validInvite.expires_at).getTime() <= Date.now()) {
           throw new RegisterValidationError(400, 'Convite inválido ou expirado');
@@ -126,8 +127,8 @@ export function createAuthRoutes() {
               ? validInvite.role
               : 'viewer';
           db.prepare(
-            'INSERT OR IGNORE INTO project_members (project_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
-          ).run(validInvite.project_id, userId, projectRole, now);
+            'INSERT OR IGNORE INTO project_members (project_id, user_id, role, added_by, joined_at) VALUES (?, ?, ?, ?, ?)'
+          ).run(validInvite.project_id, userId, projectRole, validInvite.created_by, now);
         } else {
           db.prepare(
             'INSERT OR IGNORE INTO team_members (team_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'

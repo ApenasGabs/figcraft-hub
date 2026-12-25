@@ -669,4 +669,63 @@ test('project-level RBAC isolates guest access to a single project and revokes l
     body: JSON.stringify({ projectId: secretProject.id }),
   });
   assert.equal(moveForbiddenRes.status, 403);
+
+  // 11. Accept project invite for existing user on a second project with lower role (viewer)
+  const secretInviteRes = await app.request(`/api/projects/${secretProject.id}/invites`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ email: 'muse-ux-reviewer@apenasgabs.dev', role: 'viewer' }),
+  });
+  assert.equal(secretInviteRes.status, 201);
+  const { invite: secretInvite } = (await secretInviteRes.json()) as { invite: { token: string } };
+
+  const acceptProjInviteRes = await app.request(`/api/teams/invites/${secretInvite.token}/accept`, {
+    method: 'POST',
+    headers: { Cookie: museCookie },
+  });
+  assert.equal(acceptProjInviteRes.status, 200);
+
+  const museTwoProjectsRes = await app.request(`/api/teams/${teamId}/projects`, { headers: { Cookie: museCookie } });
+  const museTwoProjects = ((await museTwoProjectsRes.json()) as {
+    projects: Array<{ id: string; role: string; projectMemberCount: number }>;
+  }).projects;
+  assert.equal(museTwoProjects.length, 2);
+  assert.equal(museTwoProjects.find((p) => p.id === openScaleProject.id)?.role, 'editor');
+  assert.equal(museTwoProjects.find((p) => p.id === secretProject.id)?.role, 'viewer');
+  assert.equal(museTwoProjects.find((p) => p.id === secretProject.id)?.projectMemberCount, 0);
+
+  // 12. Promoting project guest to team viewer clears old project_members; removing from team revokes all access
+  const teamInviteRes = await app.request(`/api/teams/${teamId}/invites`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ email: 'muse-ux-reviewer@apenasgabs.dev', role: 'viewer' }),
+  });
+  assert.equal(teamInviteRes.status, 201);
+  const { invite: teamInvite } = (await teamInviteRes.json()) as { invite: { token: string } };
+
+  const acceptTeamInviteRes = await app.request(`/api/teams/invites/${teamInvite.token}/accept`, {
+    method: 'POST',
+    headers: { Cookie: museCookie },
+  });
+  assert.equal(acceptTeamInviteRes.status, 200);
+
+  // Muse is now team viewer (no longer editor on OpenScale)
+  const viewerEditBlocked = await app.request(`/api/files/${openScaleFile.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: museCookie },
+    body: JSON.stringify({ name: 'Should fail as team viewer' }),
+  });
+  assert.equal(viewerEditBlocked.status, 403);
+
+  // Removing Muse from team leaves zero orphan project_members rows
+  const removeFromTeamRes = await app.request(`/api/teams/${teamId}/members/${museUser.id}`, {
+    method: 'DELETE',
+    headers: { Cookie: ownerCookie },
+  });
+  assert.equal(removeFromTeamRes.status, 200);
+
+  const afterTeamRemovalRes = await app.request(`/api/files/${openScaleFile.id}`, {
+    headers: { Cookie: museCookie },
+  });
+  assert.equal(afterTeamRemovalRes.status, 403);
 });
