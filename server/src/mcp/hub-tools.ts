@@ -458,7 +458,7 @@ export async function executeHubTool(params: {
     ).run(generateId(), file.id, file.figcraft_file_id, link.linkId, user.id, requestedAccess, expiresIso, new Date().toISOString());
 
     const hubUrl = `${config.publicUrl}/editor/${encodeURIComponent(file.id)}`;
-    const shareUrl = `${config.publicUrl}/figcraft/?join=${encodeURIComponent(link.joinUrl)}`;
+    const shareUrl = `${config.publicUrl}/figcraft/#join=${encodeURIComponent(link.joinUrl)}`;
 
     return okResult({
       fileId: file.id,

@@ -748,7 +748,7 @@ test('Web-MCP parity: expanded read-only commands, search/sort, hub_share_file a
     });
     const roSid = roInit.headers.get('mcp-session-id')!;
 
-    for (const cmd of ['version.list', 'branch.list', 'variable.list', 'variable.export', 'style.list', 'component.list', 'collab.peers']) {
+    for (const cmd of ['version.list', 'version.exitPreview', 'branch.list', 'variable.list', 'variable.export', 'style.list', 'component.list', 'collab.peers']) {
       const cmdRes = await app.request('/mcp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${roPat}`, 'Mcp-Session-Id': roSid },
@@ -764,7 +764,7 @@ test('Web-MCP parity: expanded read-only commands, search/sort, hub_share_file a
     }
 
     // Mutating commands remain blocked in designs:read
-    for (const cmd of ['branch.create', 'variable.set']) {
+    for (const cmd of ['branch.create', 'variable.set', 'proto.settings']) {
       const cmdRes = await app.request('/mcp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${roPat}`, 'Mcp-Session-Id': roSid },
@@ -831,19 +831,21 @@ test('Web-MCP parity: expanded read-only commands, search/sort, hub_share_file a
     ) as { access: string; expiresInHours: number; shareUrl: string };
     assert.equal(shareViewData.access, 'view');
     assert.equal(shareViewData.expiresInHours, 24);
-    assert.ok(shareViewData.shareUrl.includes('/figcraft/?join='));
+    assert.ok(shareViewData.shareUrl.includes('/figcraft/#join='));
 
-    const shareEditBlocked = await app.request('/mcp', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${roPat}`, 'Mcp-Session-Id': roSid },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 15,
-        method: 'tools/call',
-        params: { name: 'hub_share_file', arguments: { fileId: f1.id, access: 'edit', expiresInHours: 24 } },
-      }),
-    });
-    assert.equal(((await shareEditBlocked.json()) as { result: { isError?: boolean } }).result.isError, true);
+    for (const forbiddenAccess of ['comment', 'edit']) {
+      const shareBlocked = await app.request('/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${roPat}`, 'Mcp-Session-Id': roSid },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 15,
+          method: 'tools/call',
+          params: { name: 'hub_share_file', arguments: { fileId: f1.id, access: forbiddenAccess, expiresInHours: 24 } },
+        }),
+      });
+      assert.equal(((await shareBlocked.json()) as { result: { isError?: boolean } }).result.isError, true);
+    }
 
     // 4. Guest commenter (project_members only) with designs:write token sees ONLY publicProj, can open/share comment, blocked on edit/publish
     const guestPatRes = await app.request('/api/tokens', {
@@ -873,6 +875,24 @@ test('Web-MCP parity: expanded read-only commands, search/sort, hub_share_file a
     assert.ok(sharedTeam);
     assert.equal(sharedTeam.projectOnly, true);
     assert.equal(sharedTeam.role, 'commenter');
+
+    const guestProjectsRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${guestPat}`, 'Mcp-Session-Id': guestSid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 25,
+        method: 'tools/call',
+        params: { name: 'hub_list_projects', arguments: { teamId } },
+      }),
+    });
+    const guestProjects = (
+      JSON.parse(((await guestProjectsRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0].text) as {
+        projects: Array<{ id: string; name: string }>;
+      }
+    ).projects;
+    assert.equal(guestProjects.length, 1);
+    assert.equal(guestProjects[0].id, publicProjId);
 
     const guestFilesRes = await app.request('/mcp', {
       method: 'POST',

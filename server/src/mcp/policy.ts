@@ -38,6 +38,7 @@ const READ_ONLY_FIGCRAFT_COMMANDS = new Set([
   'version.list',
   'version.compare',
   'version.preview',
+  'version.exitPreview',
   // Branches (read-only)
   'branch.list',
   'branch.review',
@@ -53,7 +54,6 @@ const READ_ONLY_FIGCRAFT_COMMANDS = new Set([
   'component.map',
   // Prototype & document metadata (read-only)
   'proto.link',
-  'proto.settings',
   'doc.list',
   'file.fontReport',
 ]);
