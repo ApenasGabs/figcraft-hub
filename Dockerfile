@@ -21,25 +21,31 @@ RUN set -eu; \
     if [ "$TARGETARCH" = "arm64" ]; then ARCH_NAME="aarch64"; fi; \
     curl -fsSL -o /tmp/figcraft-web.zip "https://github.com/storytold/figcraft/releases/download/v${FIGCRAFT_VERSION}/figcraft-web-${FIGCRAFT_VERSION}.zip"; \
     curl -fsSL -o /tmp/figcraft-server.tar.gz "https://github.com/storytold/figcraft/releases/download/v${FIGCRAFT_VERSION}/figcraft-server-${FIGCRAFT_VERSION}-linux-${ARCH_NAME}.tar.gz"; \
+    curl -fsSL -o /tmp/figcraft-cli.tar.gz "https://github.com/storytold/figcraft/releases/download/v${FIGCRAFT_VERSION}/figcraft-${FIGCRAFT_VERSION}-linux-${ARCH_NAME}.tar.gz"; \
     unzip -q /tmp/figcraft-web.zip -d /tmp/fc-web; \
     mv "/tmp/fc-web/figcraft-web-${FIGCRAFT_VERSION}" /app/figcraft-web; \
-    mkdir -p /tmp/fc-srv; \
+    mkdir -p /tmp/fc-srv /tmp/fc-cli; \
     tar -xzf /tmp/figcraft-server.tar.gz -C /tmp/fc-srv; \
     install -m 0755 "/tmp/fc-srv/figcraft-server-${FIGCRAFT_VERSION}-linux-${ARCH_NAME}/figcraft-server" /usr/local/bin/figcraft-server; \
-    rm -rf /tmp/figcraft-web.zip /tmp/figcraft-server.tar.gz /tmp/fc-web /tmp/fc-srv
+    tar -xzf /tmp/figcraft-cli.tar.gz -C /tmp/fc-cli "figcraft-${FIGCRAFT_VERSION}-linux-${ARCH_NAME}/bin/figcraft-cli"; \
+    install -m 0755 "/tmp/fc-cli/figcraft-${FIGCRAFT_VERSION}-linux-${ARCH_NAME}/bin/figcraft-cli" /usr/local/bin/figcraft-cli; \
+    rm -rf /tmp/figcraft-web.zip /tmp/figcraft-server.tar.gz /tmp/figcraft-cli.tar.gz /tmp/fc-web /tmp/fc-srv /tmp/fc-cli
 
 FROM node:22-bookworm-slim AS runtime
 
 WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production \
     PORT=3000 \
     HUB_DB_PATH=/data/hub.db \
     FIGCRAFT_SERVER_BIN=/usr/local/bin/figcraft-server \
+    FIGCRAFT_CLI_BIN=/usr/local/bin/figcraft-cli \
     FIGCRAFT_SERVER_DATA=/data/figcraft \
     FIGCRAFT_SERVER_INTERNAL_URL=http://127.0.0.1:47900 \
     FIGCRAFT_WEB_DIR=/app/figcraft-web
 
 COPY --from=builder /usr/local/bin/figcraft-server /usr/local/bin/figcraft-server
+COPY --from=builder /usr/local/bin/figcraft-cli /usr/local/bin/figcraft-cli
 COPY --from=builder /app/figcraft-web /app/figcraft-web
 COPY --from=builder /app/package.json /app/package-lock.json ./
 COPY --from=builder /app/server/package.json ./server/

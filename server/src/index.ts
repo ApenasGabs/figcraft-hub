@@ -8,12 +8,19 @@ import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { openDatabase } from './db/index.js';
 import { CliFigcraftBridge } from './figcraft/bridge.js';
+import { McpSessionManager } from './mcp/session-manager.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const config = loadConfig();
 const db = openDatabase(config.dbPath);
 const bridge = new CliFigcraftBridge(config.figcraftServerBin, config.figcraftServerData, config.wsPublicUrl);
-const app = createApp({ db, config, bridge });
+const mcpSessionManager = new McpSessionManager({
+  cliBin: config.figcraftCliBin,
+  wsPublicUrl: config.wsPublicUrl,
+  sessionTtlMinutes: config.mcpSessionTtlMinutes,
+  maxSessions: config.mcpMaxSessions,
+});
+const app = createApp({ db, config, bridge, mcpSessionManager });
 
 const honoListener = getRequestListener(app.fetch);
 
@@ -146,7 +153,13 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  if (pathname.startsWith('/api/')) {
+  if (
+    pathname.startsWith('/api/') ||
+    pathname === '/mcp' ||
+    pathname === '/mcp/' ||
+    pathname.startsWith('/.well-known/') ||
+    (pathname.startsWith('/oauth/') && pathname !== '/oauth/consent')
+  ) {
     honoListener(req, res);
     return;
   }
@@ -190,3 +203,13 @@ server.on('upgrade', (req, socket, head) => {
 server.listen(config.port, '0.0.0.0', () => {
   process.stdout.write(`[figcraft-hub] listening on http://0.0.0.0:${config.port} (public: ${config.publicUrl})\n`);
 });
+
+function handleShutdown(signal: string) {
+  process.stdout.write(`[figcraft-hub] received ${signal}, shutting down MCP sessions...\n`);
+  void mcpSessionManager.shutdown().finally(() => {
+    server.close(() => process.exit(0));
+  });
+}
+
+process.on('SIGTERM', () => handleShutdown('SIGTERM'));
+process.on('SIGINT', () => handleShutdown('SIGINT'));

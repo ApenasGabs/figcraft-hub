@@ -83,3 +83,33 @@ export interface ShareLinkResponse {
   access: 'view' | 'comment' | 'edit';
   expiresAt: string;
 }
+
+export type McpScope = 'designs:read' | 'designs:write';
+
+export interface ApiTokenRecord {
+  id: string;
+  name: string;
+  tokenPrefix: string;
+  scopes: McpScope[];
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface OAuthGrantSummary {
+  clientId: string;
+  clientName: string;
+  scopes: McpScope[];
+  createdAt: string;
+  lastExpiresAt: string;
+}
+
+export interface OAuthAuthorizeInfo {
+  client: {
+    clientId: string;
+    clientName: string;
+    redirectUri: string;
+  };
+  requestedScopes: McpScope[];
+}
