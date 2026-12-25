@@ -598,3 +598,91 @@ test('OAuth 2.1 full flow: discovery, DCR, PKCE S256, token exchange, refresh ro
     await sessionManager.shutdown();
   }
 });
+
+test('LRU session eviction prevents HTTP 503 for stateless clients and OAuth clients API enforces RBAC', async () => {
+  const { app, sessionManager } = createMcpTestContext();
+  try {
+    const admin = await registerUser(app, 'Admin', 'admin-lru@example.com');
+    const member = await registerUser(app, 'Member', 'member-lru@example.com');
+
+    // 1. Stateless client calling initialize 12 times without DELETE /mcp (maxSessions = 5) must never get 503
+    const patRes = await app.request('/api/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: admin.cookie },
+      body: JSON.stringify({ name: 'Stateless Agent', scopes: ['designs:read'] }),
+    });
+    const pat = (await patRes.json()) as { token: string };
+
+    const sessionIds: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      const res = await app.request('/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${pat.token}`,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: i + 1, method: 'initialize', params: {} }),
+      });
+      assert.equal(res.status, 200, `initialize #${i + 1} should not fail with 503`);
+      const sid = res.headers.get('mcp-session-id');
+      assert.ok(sid);
+      sessionIds.push(sid);
+    }
+
+    // Oldest session was evicted (404), newest session is active (200)
+    const oldestPing = await app.request('/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${pat.token}`,
+        'Mcp-Session-Id': sessionIds[0],
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'ping' }),
+    });
+    assert.equal(oldestPing.status, 404);
+
+    const newestPing = await app.request('/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${pat.token}`,
+        'Mcp-Session-Id': sessionIds[sessionIds.length - 1],
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 101, method: 'ping' }),
+    });
+    assert.equal(newestPing.status, 200);
+
+    // 2. OAuth clients UI API: create, list, non-admin delete blocked (403), superadmin delete succeeds (200)
+    const createClientRes = await app.request('/api/oauth/clients', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: admin.cookie },
+      body: JSON.stringify({
+        clientName: 'Meta Muse',
+        redirectUris: ['https://agent.meta.ai/api/hatch/oauth/callback'],
+        scopes: ['designs:read', 'designs:write'],
+      }),
+    });
+    assert.equal(createClientRes.status, 201);
+    const createdClient = (await createClientRes.json()) as { client: { clientId: string; clientName: string } };
+    assert.ok(createdClient.client.clientId.startsWith('fc_client_'));
+
+    const listClientsRes = await app.request('/api/oauth/clients', { headers: { Cookie: admin.cookie } });
+    assert.equal(listClientsRes.status, 200);
+    const listed = (await listClientsRes.json()) as { clients: Array<{ clientId: string }> };
+    assert.ok(listed.clients.some((c) => c.clientId === createdClient.client.clientId));
+
+    const forbiddenDelete = await app.request(`/api/oauth/clients/${encodeURIComponent(createdClient.client.clientId)}`, {
+      method: 'DELETE',
+      headers: { Cookie: member.cookie },
+    });
+    assert.equal(forbiddenDelete.status, 403);
+
+    const allowedDelete = await app.request(`/api/oauth/clients/${encodeURIComponent(createdClient.client.clientId)}`, {
+      method: 'DELETE',
+      headers: { Cookie: admin.cookie },
+    });
+    assert.equal(allowedDelete.status, 200);
+  } finally {
+    await sessionManager.shutdown();
+  }
+});

@@ -4,9 +4,11 @@ import type { AppEnv } from '../app.js';
 import { MCP_SCOPES, normalizeScopes } from '../auth/tokens.js';
 import {
   createAuthorizationCode,
+  deleteOAuthClient,
   exchangeAuthorizationCode,
   exchangeRefreshToken,
   getOAuthClient,
+  listOAuthClients,
   listUserOAuthGrants,
   OAuthError,
   registerOAuthClient,
@@ -250,6 +252,12 @@ export function createOAuthPublicRoutes() {
   return router;
 }
 
+const createClientUiSchema = z.object({
+  clientName: z.string().trim().min(2).max(120),
+  redirectUris: z.array(z.string().trim().min(1)).min(1),
+  scopes: z.array(z.enum(['designs:read', 'designs:write'])).min(1).default(['designs:read', 'designs:write']),
+});
+
 export function createOAuthApiRoutes() {
   const router = new Hono<AppEnv>();
 
@@ -318,6 +326,53 @@ export function createOAuthApiRoutes() {
 
     redirectUrl.searchParams.set('code', code);
     return c.json({ redirectTo: redirectUrl.toString(), grantedScopes });
+  });
+
+  router.get('/clients', (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+    return c.json({ clients: listOAuthClients(c.get('db')) });
+  });
+
+  router.post('/clients', async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = createClientUiSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Dados inválidos para registro do cliente OAuth', details: parsed.error.flatten() }, 400);
+    }
+
+    try {
+      const { client } = registerOAuthClient(c.get('db'), {
+        clientName: parsed.data.clientName,
+        redirectUris: parsed.data.redirectUris,
+        grantTypes: ['authorization_code', 'refresh_token'],
+        tokenEndpointAuthMethod: 'none',
+        scope: normalizeScopes(parsed.data.scopes).join(' '),
+      });
+      return c.json({ client }, 201);
+    } catch (err) {
+      if (err instanceof OAuthError) {
+        return c.json({ error: err.errorDescription }, err.status);
+      }
+      throw err;
+    }
+  });
+
+  router.delete('/clients/:clientId', (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Não autenticado' }, 401);
+    if (!user.isSuperadmin) {
+      return c.json({ error: 'Apenas administradores podem remover clientes OAuth registrados' }, 403);
+    }
+    const clientId = c.req.param('clientId');
+    const deleted = deleteOAuthClient(c.get('db'), clientId);
+    if (!deleted) {
+      return c.json({ error: 'Cliente OAuth não encontrado' }, 404);
+    }
+    return c.json({ ok: true });
   });
 
   router.get('/grants', (c) => {

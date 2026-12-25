@@ -4,6 +4,7 @@ import type {
   EditorSession,
   McpScope,
   OAuthAuthorizeInfo,
+  OAuthClientRecord,
   OAuthGrantSummary,
   Project,
   ProjectInvite,
@@ -168,6 +169,15 @@ export const api = {
     }),
   revokeToken: (tokenId: string) =>
     request<{ ok: boolean }>(`/api/tokens/${encodeURIComponent(tokenId)}`, { method: 'DELETE' }),
+
+  listOAuthClients: () => request<{ clients: OAuthClientRecord[] }>('/api/oauth/clients'),
+  createOAuthClient: (payload: { clientName: string; redirectUris: string[]; scopes: McpScope[] }) =>
+    request<{ client: OAuthClientRecord }>('/api/oauth/clients', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteOAuthClient: (clientId: string) =>
+    request<{ ok: boolean }>(`/api/oauth/clients/${encodeURIComponent(clientId)}`, { method: 'DELETE' }),
 
   listOAuthGrants: () => request<{ grants: OAuthGrantSummary[] }>('/api/oauth/grants'),
   revokeOAuthGrant: (clientId: string) =>

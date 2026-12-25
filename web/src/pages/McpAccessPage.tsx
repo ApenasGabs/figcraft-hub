@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Check, Copy, KeyRound, Plus, ShieldCheck, Terminal, Trash2 } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Globe, KeyRound, Plus, ShieldCheck, Terminal, Trash2 } from 'lucide-react';
 import { api } from '../api/client';
-import type { ApiTokenRecord, McpScope, OAuthGrantSummary, User } from '../types';
+import type { ApiTokenRecord, McpScope, OAuthClientRecord, OAuthGrantSummary, User } from '../types';
+
+const OAUTH_PRESETS = [
+  { id: 'meta-muse', label: 'Meta Muse', name: 'Meta Muse', redirectUri: 'https://agent.meta.ai/api/hatch/oauth/callback' },
+  { id: 'claude-web', label: 'Claude.ai', name: 'Claude Web', redirectUri: 'https://claude.ai/api/mcp/auth_callback' },
+  { id: 'custom', label: 'Personalizado', name: '', redirectUri: '' },
+] as const;
 
 interface Props {
   user: User;
@@ -11,6 +17,7 @@ interface Props {
 export function McpAccessPage({ user, onBack }: Props) {
   const [mcpEndpoint, setMcpEndpoint] = useState(`${window.location.origin}/mcp`);
   const [tokens, setTokens] = useState<ApiTokenRecord[]>([]);
+  const [clients, setClients] = useState<OAuthClientRecord[]>([]);
   const [grants, setGrants] = useState<OAuthGrantSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -22,13 +29,23 @@ export function McpAccessPage({ user, onBack }: Props) {
   const [newTokenValue, setNewTokenValue] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  const [clientPreset, setClientPreset] = useState<string>('meta-muse');
+  const [clientName, setClientName] = useState('Meta Muse');
+  const [clientRedirectUri, setClientRedirectUri] = useState('https://agent.meta.ai/api/hatch/oauth/callback');
+  const [creatingClient, setCreatingClient] = useState(false);
+
   async function loadAll() {
     setLoading(true);
     setError(null);
     try {
-      const [tokenRes, grantRes] = await Promise.all([api.listTokens(), api.listOAuthGrants()]);
+      const [tokenRes, clientRes, grantRes] = await Promise.all([
+        api.listTokens(),
+        api.listOAuthClients(),
+        api.listOAuthGrants(),
+      ]);
       setTokens(tokenRes.tokens);
       setMcpEndpoint(tokenRes.mcpEndpoint || `${window.location.origin}/mcp`);
+      setClients(clientRes.clients);
       setGrants(grantRes.grants);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao carregar configurações de acesso MCP');
@@ -88,6 +105,44 @@ export function McpAccessPage({ user, onBack }: Props) {
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao revogar aplicativo OAuth');
+    }
+  }
+
+  function handleSelectPreset(presetId: string) {
+    setClientPreset(presetId);
+    const preset = OAUTH_PRESETS.find((p) => p.id === presetId);
+    if (preset && preset.id !== 'custom') {
+      setClientName(preset.name);
+      setClientRedirectUri(preset.redirectUri);
+    }
+  }
+
+  async function handleCreateOAuthClient(e: React.FormEvent) {
+    e.preventDefault();
+    if (!clientName.trim() || !clientRedirectUri.trim()) return;
+    setCreatingClient(true);
+    setError(null);
+    try {
+      await api.createOAuthClient({
+        clientName: clientName.trim(),
+        redirectUris: [clientRedirectUri.trim()],
+        scopes: ['designs:read', 'designs:write'],
+      });
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao registrar cliente OAuth');
+    } finally {
+      setCreatingClient(false);
+    }
+  }
+
+  async function handleDeleteOAuthClient(clientId: string) {
+    setError(null);
+    try {
+      await api.deleteOAuthClient(clientId);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao remover cliente OAuth');
     }
   }
 
@@ -288,6 +343,117 @@ export function McpAccessPage({ user, onBack }: Props) {
                       <Trash2 className="h-3.5 w-3.5" /> Revogar
                     </button>
                   )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* OAuth Clients (Client ID) */}
+        <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-4">
+          <div className="flex items-start gap-2.5">
+            <Globe className="h-4 w-4 text-indigo-400 mt-0.5 shrink-0" />
+            <div>
+              <h2 className="text-sm font-semibold">Clientes OAuth (ID do cliente)</h2>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Use estes IDs em agentes que pedem o campo &ldquo;ID do cliente&rdquo; manualmente (como o Meta Muse).
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleCreateOAuthClient} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+            <div className="sm:col-span-3">
+              <label className="block text-xs text-zinc-400 mb-1">Preset</label>
+              <select
+                value={clientPreset}
+                onChange={(e) => handleSelectPreset(e.target.value)}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-sm focus:outline-none focus:border-indigo-500"
+              >
+                {OAUTH_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="sm:col-span-3">
+              <label className="block text-xs text-zinc-400 mb-1">Nome do cliente</label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                maxLength={120}
+                placeholder="Ex: Meta Muse"
+                value={clientName}
+                onChange={(e) => setClientName(e.target.value)}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            <div className="sm:col-span-4">
+              <label className="block text-xs text-zinc-400 mb-1">Redirect URI (Callback)</label>
+              <input
+                type="url"
+                required
+                placeholder="https://agent.meta.ai/api/hatch/oauth/callback"
+                value={clientRedirectUri}
+                onChange={(e) => setClientRedirectUri(e.target.value)}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <button
+                type="submit"
+                disabled={creatingClient || !clientName.trim() || !clientRedirectUri.trim()}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 px-3 py-2 text-xs font-medium text-white cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" /> Registrar
+              </button>
+            </div>
+          </form>
+
+          {loading ? (
+            <div className="text-xs text-zinc-500 py-2">Carregando clientes OAuth...</div>
+          ) : clients.length === 0 ? (
+            <div className="text-xs text-zinc-500 py-2">Nenhum cliente OAuth registrado ainda.</div>
+          ) : (
+            <div className="divide-y divide-zinc-800/80 border border-zinc-800 rounded-xl overflow-hidden">
+              {clients.map((cl) => (
+                <div key={cl.clientId} className="px-4 py-3 flex items-center justify-between gap-3 bg-zinc-950/40">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-medium">{cl.clientName}</span>
+                      <code className="text-xs text-indigo-300 bg-zinc-900 px-2 py-0.5 rounded">{cl.clientId}</code>
+                    </div>
+                    <div className="text-xs text-zinc-500 truncate">
+                      Callback: {cl.redirectUris.join(', ')}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => copyText(`client-${cl.clientId}`, cl.clientId)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-xs font-medium hover:bg-zinc-700 cursor-pointer"
+                    >
+                      {copiedKey === `client-${cl.clientId}` ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      {copiedKey === `client-${cl.clientId}` ? 'Copiado' : 'Copiar ID'}
+                    </button>
+                    {user.isSuperadmin && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteOAuthClient(cl.clientId)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-400 hover:text-red-300 hover:border-red-500/40 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Remover
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

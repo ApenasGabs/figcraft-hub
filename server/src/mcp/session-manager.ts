@@ -222,10 +222,40 @@ export class McpSessionManager {
     this.sweepTimer.unref();
   }
 
+  private findOldestSessionId(filterUserId?: string): string | null {
+    let oldestId: string | null = null;
+    let oldestActivity = Number.POSITIVE_INFINITY;
+    for (const [id, session] of this.sessions) {
+      if (filterUserId && session.userId !== filterUserId) continue;
+      if (session.lastActivityAt < oldestActivity) {
+        oldestActivity = session.lastActivityAt;
+        oldestId = id;
+      }
+    }
+    return oldestId;
+  }
+
   async createSession(userId: string, scopes: McpScope[]): Promise<McpSession> {
     await this.sweepExpired();
-    if (this.sessions.size >= this.maxSessions) {
-      throw new Error(`Limite de ${this.maxSessions} sessões MCP simultâneas atingido`);
+
+    // Evict oldest session for the same user when a stateless client opens many sessions without DELETE /mcp
+    const maxPerUser = Math.max(1, Math.min(4, this.maxSessions));
+    let userCount = 0;
+    for (const session of this.sessions.values()) {
+      if (session.userId === userId) userCount++;
+    }
+    while (userCount >= maxPerUser) {
+      const victimId = this.findOldestSessionId(userId);
+      if (!victimId) break;
+      await this.destroySession(victimId);
+      userCount--;
+    }
+
+    // Evict global LRU session if container capacity is still full
+    while (this.sessions.size >= this.maxSessions) {
+      const victimId = this.findOldestSessionId();
+      if (!victimId) break;
+      await this.destroySession(victimId);
     }
 
     const id = crypto.randomUUID();
