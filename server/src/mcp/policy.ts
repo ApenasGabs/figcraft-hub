@@ -23,7 +23,7 @@ const READ_ONLY_FIGCRAFT_COMMANDS = new Set([
   'design.rules',
   'design.assert',
   'collab.join',
-  'collab.status',
+  'collab.peers',
   'collab.leave',
 ]);
 
@@ -59,12 +59,7 @@ export function assertToolCallAllowed(
   }
 
   if (toolName === 'run_command') {
-    const cmd =
-      typeof args?.id === 'string'
-        ? args.id
-        : typeof args?.command === 'string'
-          ? args.command
-          : '';
+    const cmd = typeof args?.command === 'string' ? args.command : '';
     if (!cmd || !READ_ONLY_FIGCRAFT_COMMANDS.has(cmd)) {
       return {
         allowed: false,

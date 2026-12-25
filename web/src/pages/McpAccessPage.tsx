@@ -95,7 +95,7 @@ export function McpAccessPage({ user, onBack }: Props) {
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
-      <header className="border-b border-zinc-800 bg-zinc-900/70 backdrop-blur sticky top-0 z-10">
+      <header className="border-b border-zinc-800 bg-zinc-900 sticky top-0 z-10">
         <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <button
@@ -152,7 +152,7 @@ export function McpAccessPage({ user, onBack }: Props) {
               <Terminal className="h-3.5 w-3.5" /> Claude Code CLI (com Personal Access Token)
             </div>
             <div className="flex items-center gap-2">
-              <code className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-[11px] text-zinc-300 overflow-x-auto whitespace-nowrap">
+              <code className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-300 overflow-x-auto whitespace-nowrap">
                 {claudeCliSnippet}
               </code>
               <button
@@ -256,11 +256,11 @@ export function McpAccessPage({ user, onBack }: Props) {
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-sm font-medium">{t.name}</span>
-                      <code className="text-[11px] text-zinc-400 bg-zinc-900 px-1.5 py-0.5 rounded">{t.tokenPrefix}…</code>
+                      <code className="text-xs text-zinc-400 bg-zinc-900 px-1.5 py-0.5 rounded">{t.tokenPrefix}…</code>
                       {t.scopes.map((s) => (
                         <span
                           key={s}
-                          className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
+                          className={`text-xs px-2 py-0.5 rounded-full font-medium ${
                             s === 'designs:write'
                               ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
                               : 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30'
@@ -270,10 +270,10 @@ export function McpAccessPage({ user, onBack }: Props) {
                         </span>
                       ))}
                       {t.revokedAt && (
-                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-red-500/15 text-red-300">Revogado</span>
+                        <span className="text-xs px-2 py-0.5 rounded-full bg-red-500/15 text-red-300">Revogado</span>
                       )}
                     </div>
-                    <div className="text-[11px] text-zinc-500 mt-0.5">
+                    <div className="text-xs text-zinc-500 mt-0.5">
                       Criado em {new Date(t.createdAt).toLocaleDateString('pt-BR')}
                       {t.expiresAt ? ` · Expira em ${new Date(t.expiresAt).toLocaleDateString('pt-BR')}` : ' · Sem expiração'}
                       {t.lastUsedAt ? ` · Último uso ${new Date(t.lastUsedAt).toLocaleString('pt-BR')}` : ''}
@@ -311,13 +311,13 @@ export function McpAccessPage({ user, onBack }: Props) {
                       {g.scopes.map((s) => (
                         <span
                           key={s}
-                          className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30"
+                          className="text-xs px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30"
                         >
                           {s}
                         </span>
                       ))}
                     </div>
-                    <div className="text-[11px] text-zinc-500 mt-0.5">
+                    <div className="text-xs text-zinc-500 mt-0.5">
                       Autorizado em {new Date(g.createdAt).toLocaleDateString('pt-BR')}
                     </div>
                   </div>

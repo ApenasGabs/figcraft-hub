@@ -312,7 +312,7 @@ export function exchangeAuthorizationCode(
   const codeHash = hashToken(params.code);
   const row = db
     .prepare(
-      `SELECT code_hash, client_id, user_id, redirect_uri, scopes, code_challenge, expires_at, consumed_at
+      `SELECT code_hash, client_id, user_id, redirect_uri, scopes, code_challenge, family_id, expires_at, consumed_at
        FROM oauth_auth_codes
        WHERE code_hash = ?`
     )
@@ -324,6 +324,7 @@ export function exchangeAuthorizationCode(
         redirect_uri: string;
         scopes: string;
         code_challenge: string;
+        family_id: string | null;
         expires_at: string;
         consumed_at: string | null;
       }
@@ -333,7 +334,10 @@ export function exchangeAuthorizationCode(
     throw new OAuthError('invalid_grant', 'Código de autorização inválido');
   }
   if (row.consumed_at) {
-    throw new OAuthError('invalid_grant', 'Código de autorização já utilizado');
+    if (row.family_id) {
+      revokeTokenFamily(db, row.family_id);
+    }
+    throw new OAuthError('invalid_grant', 'Código de autorização já utilizado; sessão revogada por segurança');
   }
   if (new Date(row.expires_at).getTime() <= Date.now()) {
     throw new OAuthError('invalid_grant', 'Código de autorização expirado');
@@ -345,8 +349,8 @@ export function exchangeAuthorizationCode(
   const familyId = generateId();
   const tx = db.transaction(() => {
     const consumeRes = db
-      .prepare('UPDATE oauth_auth_codes SET consumed_at = ? WHERE code_hash = ? AND consumed_at IS NULL')
-      .run(new Date().toISOString(), codeHash);
+      .prepare('UPDATE oauth_auth_codes SET consumed_at = ?, family_id = ? WHERE code_hash = ? AND consumed_at IS NULL')
+      .run(new Date().toISOString(), familyId, codeHash);
     if (consumeRes.changes === 0) {
       throw new OAuthError('invalid_grant', 'Código de autorização já utilizado');
     }

@@ -139,6 +139,7 @@ function migrate(db: Database.Database): void {
       code_challenge TEXT NOT NULL,
       code_challenge_method TEXT NOT NULL CHECK (code_challenge_method = 'S256'),
       resource TEXT,
+      family_id TEXT,
       expires_at TEXT NOT NULL,
       consumed_at TEXT,
       created_at TEXT NOT NULL

@@ -42,8 +42,19 @@ function createFakeUpstream(sandboxDir: string): McpUpstreamTransport & { calls:
       if (method === 'tools/call') {
         const name = params?.name;
         const args = (params?.arguments || {}) as Record<string, unknown>;
-        if (name === 'run_command' && args.id === 'file.saveAs') {
-          const outPath = (args.params as { path?: string } | undefined)?.path;
+        if (name === 'run_command' && args.command === 'collab.join') {
+          const link = (args.params as { link?: string } | undefined)?.link;
+          if (!link || !link.startsWith('figcraft://join?')) {
+            return {
+              jsonrpc: '2.0',
+              id: 3,
+              result: { isError: true, content: [{ type: 'text', text: 'missing link param' }] },
+            };
+          }
+          return { jsonrpc: '2.0', id: 3, result: { content: [{ type: 'text', text: 'joined' }] } };
+        }
+        if (name === 'save_file') {
+          const outPath = typeof args.path === 'string' ? args.path : undefined;
           if (outPath && outPath.startsWith(sandboxDir)) {
             await fs.writeFile(outPath, buildBlankFigcraftArchive('Published via MCP'));
           }
@@ -235,6 +246,48 @@ test('PAT lifecycle, Remote MCP Streamable HTTP, scope enforcement and session i
     });
     const blockedEditBody = (await blockedEditOpen.json()) as { result: { isError: boolean } };
     assert.equal(blockedEditBody.result.isError, true);
+
+    // 5b. Read-only token blocks run_command bypass attempting { id: 'comment.list', command: 'node.create' }
+    const bypassAttempt = await app.request('/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${roPat.token}`,
+        'Mcp-Session-Id': sessionId,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 51,
+        method: 'tools/call',
+        params: { name: 'run_command', arguments: { id: 'comment.list', command: 'node.create', params: {} } },
+      }),
+    });
+    const bypassBody = (await bypassAttempt.json()) as { result: { isError: boolean } };
+    assert.equal(bypassBody.result.isError, true);
+
+    // 5c. Non-expiring PAT (expiresInDays: null) persists expiresAt: null
+    const neverPatRes = await app.request('/api/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ name: 'Permanent PAT', scopes: ['designs:read'], expiresInDays: null }),
+    });
+    assert.equal(neverPatRes.status, 201);
+    const neverPat = (await neverPatRes.json()) as { record: { expiresAt: string | null } };
+    assert.equal(neverPat.record.expiresAt, null);
+
+    // 5d. GET /mcp SSE preserves CORS headers
+    const sseRes = await app.request('/mcp', {
+      method: 'GET',
+      headers: {
+        Origin: 'https://claude.ai',
+        Accept: 'text/event-stream',
+        Authorization: `Bearer ${roPat.token}`,
+        'Mcp-Session-Id': sessionId,
+      },
+    });
+    assert.equal(sseRes.status, 200);
+    assert.equal(sseRes.headers.get('access-control-allow-origin'), 'https://claude.ai');
+    await sseRes.body?.cancel();
 
     // 6. Session isolation: another user cannot hijack sessionId
     const otherPatRes = await app.request('/api/tokens', {
@@ -451,6 +504,57 @@ test('OAuth 2.1 full flow: discovery, DCR, PKCE S256, token exchange, refresh ro
     });
     assert.equal(mcpInit.status, 200);
 
+    // 8b. Replaying an already-consumed authorization code fails and revokes the issued token family
+    const replayCodeRes = await app.request('/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: client.client_id,
+        code,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_verifier: codeVerifier,
+      }).toString(),
+    });
+    assert.equal(replayCodeRes.status, 400);
+
+    const revokedAfterCodeReplay = await app.request('/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tokens.access_token}`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'initialize', params: {} }),
+    });
+    assert.equal(revokedAfterCodeReplay.status, 401);
+
+    // Issue a fresh authorization code to test refresh rotation + reuse detection
+    const decision2Res = await app.request('/api/oauth/authorize/decision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({
+        client_id: client.client_id,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
+        approve: true,
+        scopes: ['designs:read'],
+      }),
+    });
+    const code2 = new URL(((await decision2Res.json()) as { redirectTo: string }).redirectTo).searchParams.get('code')!;
+    const token2Res = await app.request('/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: client.client_id,
+        code: code2,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_verifier: codeVerifier,
+      }).toString(),
+    });
+    const tokens2 = (await token2Res.json()) as { access_token: string; refresh_token: string };
+
     // 9. Refresh token rotation works and detects reuse after grace window
     const refresh1 = await app.request('/oauth/token', {
       method: 'POST',
@@ -458,12 +562,12 @@ test('OAuth 2.1 full flow: discovery, DCR, PKCE S256, token exchange, refresh ro
       body: new URLSearchParams({
         grant_type: 'refresh_token',
         client_id: client.client_id,
-        refresh_token: tokens.refresh_token,
+        refresh_token: tokens2.refresh_token,
       }).toString(),
     });
     assert.equal(refresh1.status, 200);
     const rotated = (await refresh1.json()) as { access_token: string; refresh_token: string };
-    assert.notEqual(rotated.refresh_token, tokens.refresh_token);
+    assert.notEqual(rotated.refresh_token, tokens2.refresh_token);
 
     // Simulate elapsed time beyond grace window and replay old refresh token -> revokes whole family
     db.prepare('UPDATE oauth_refresh_tokens SET rotated_at = ? WHERE rotated_at IS NOT NULL').run(
@@ -475,7 +579,7 @@ test('OAuth 2.1 full flow: discovery, DCR, PKCE S256, token exchange, refresh ro
       body: new URLSearchParams({
         grant_type: 'refresh_token',
         client_id: client.client_id,
-        refresh_token: tokens.refresh_token,
+        refresh_token: tokens2.refresh_token,
       }).toString(),
     });
     assert.equal(replay.status, 400);

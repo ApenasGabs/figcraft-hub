@@ -279,8 +279,12 @@ export class McpSessionManager {
     }
     session.sseClosers.clear();
 
-    await session.upstream.close().catch(() => {});
-    await fs.rm(session.sandboxDir, { recursive: true, force: true }).catch(() => {});
+    await session.upstream.close().catch((err: unknown) => {
+      process.stderr.write(`[figcraft-mcp] error closing upstream for session ${sessionId}: ${String(err)}\n`);
+    });
+    await fs.rm(session.sandboxDir, { recursive: true, force: true }).catch((err: unknown) => {
+      process.stderr.write(`[figcraft-mcp] error cleaning sandbox ${session.sandboxDir}: ${String(err)}\n`);
+    });
     return true;
   }
 

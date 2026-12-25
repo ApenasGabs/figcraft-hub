@@ -104,6 +104,16 @@ function errorResult(message: string) {
   };
 }
 
+function extractUpstreamError(res: { error?: { message: string }; result?: unknown }): string | null {
+  if (res.error) return res.error.message;
+  const result = res.result as { isError?: boolean; content?: Array<{ text?: string }> } | undefined;
+  if (result?.isError) {
+    const firstText = result.content?.find((item) => typeof item.text === 'string')?.text;
+    return firstText || 'Erro retornado pela ferramenta do FigCraft';
+  }
+  return null;
+}
+
 export async function executeHubTool(params: {
   name: string;
   args: Record<string, unknown>;
@@ -258,13 +268,14 @@ export async function executeHubTool(params: {
     const joinRes = await session.upstream.send('tools/call', {
       name: 'run_command',
       arguments: {
-        id: 'collab.join',
-        params: { url: link.joinUrl },
+        command: 'collab.join',
+        params: { link: link.joinUrl },
       },
     });
 
-    if (joinRes.error) {
-      return errorResult(`Falha ao abrir arquivo na sessão headless: ${joinRes.error.message}`);
+    const joinError = extractUpstreamError(joinRes);
+    if (joinError) {
+      return errorResult(`Falha ao abrir arquivo na sessão headless: ${joinError}`);
     }
 
     return okResult({
@@ -307,15 +318,15 @@ export async function executeHubTool(params: {
 
     const outPath = path.join(session.sandboxDir, `publish-${Date.now()}.figcraft`);
     const saveRes = await session.upstream.send('tools/call', {
-      name: 'run_command',
+      name: 'save_file',
       arguments: {
-        id: 'file.saveAs',
-        params: { path: outPath },
+        path: outPath,
       },
     });
 
-    if (saveRes.error) {
-      return errorResult(`Falha ao salvar documento da sessão headless: ${saveRes.error.message}`);
+    const saveError = extractUpstreamError(saveRes);
+    if (saveError) {
+      return errorResult(`Falha ao salvar documento da sessão headless: ${saveError}`);
     }
 
     let bytes: Buffer;
@@ -324,7 +335,11 @@ export async function executeHubTool(params: {
     } catch {
       return errorResult('Não foi possível ler o arquivo .figcraft salvo no sandbox da sessão.');
     } finally {
-      await fs.unlink(outPath).catch(() => {});
+      await fs.unlink(outPath).catch((err: NodeJS.ErrnoException) => {
+        if (err?.code !== 'ENOENT') {
+          process.stderr.write(`[figcraft-mcp] failed to remove temp publish file ${outPath}: ${err.message}\n`);
+        }
+      });
     }
 
     const added = await bridge.addArchiveFile(fileName, bytes);

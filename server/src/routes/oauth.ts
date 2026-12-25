@@ -303,7 +303,9 @@ export function createOAuthApiRoutes() {
       return c.json({ redirectTo: redirectUrl.toString() });
     }
 
-    const grantedScopes = normalizeScopes(parsed.data.scopes?.length ? parsed.data.scopes : ['designs:read']);
+    const allowedClientScopes = normalizeScopes(client.scope);
+    const requestedGrant = normalizeScopes(parsed.data.scopes?.length ? parsed.data.scopes : ['designs:read']);
+    const grantedScopes = normalizeScopes(requestedGrant.filter((s) => allowedClientScopes.includes(s)));
     const code = createAuthorizationCode(db, {
       clientId: client.clientId,
       userId: user.id,

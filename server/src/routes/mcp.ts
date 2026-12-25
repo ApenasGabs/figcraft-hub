@@ -167,22 +167,35 @@ export function createMcpRoutes(sessionManager: McpSessionManager) {
     }
 
     if (msg.method === 'tools/list') {
-      const upstreamRes = await session.upstream.send('tools/list', msg.params);
-      const upstreamTools = Array.isArray((upstreamRes.result as { tools?: unknown[] } | undefined)?.tools)
-        ? ((upstreamRes.result as { tools: Array<{ name: string; [k: string]: unknown }> }).tools)
-        : [];
+      try {
+        const upstreamRes = await session.upstream.send('tools/list', msg.params);
+        const upstreamTools = Array.isArray((upstreamRes.result as { tools?: unknown[] } | undefined)?.tools)
+          ? ((upstreamRes.result as { tools: Array<{ name: string; [k: string]: unknown }> }).tools)
+          : [];
 
-      const combined = [...HUB_TOOL_DEFINITIONS, ...upstreamTools].filter((tool) =>
-        isToolVisibleForScopes(tool.name, auth.scopes)
-      );
+        const combined = [...HUB_TOOL_DEFINITIONS, ...upstreamTools].filter((tool) =>
+          isToolVisibleForScopes(tool.name, auth.scopes)
+        );
 
-      return {
-        response: {
-          jsonrpc: '2.0',
-          id,
-          result: { tools: combined },
-        },
-      };
+        return {
+          response: {
+            jsonrpc: '2.0',
+            id,
+            result: { tools: combined },
+          },
+        };
+      } catch (err) {
+        return {
+          response: {
+            jsonrpc: '2.0',
+            id,
+            error: {
+              code: -32603,
+              message: err instanceof Error ? err.message : 'Erro ao listar ferramentas MCP',
+            },
+          },
+        };
+      }
     }
 
     if (msg.method === 'tools/call') {
@@ -206,27 +219,52 @@ export function createMcpRoutes(sessionManager: McpSessionManager) {
         };
       }
 
-      if (isHubTool(toolName)) {
-        const result = await executeHubTool({
-          name: toolName,
-          args: toolArgs,
-          user: auth.user,
-          scopes: auth.scopes,
-          db: deps.db,
-          config: deps.config,
-          bridge: deps.bridge,
-          session,
-        });
+      try {
+        if (isHubTool(toolName)) {
+          const result = await executeHubTool({
+            name: toolName,
+            args: toolArgs,
+            user: auth.user,
+            scopes: auth.scopes,
+            db: deps.db,
+            config: deps.config,
+            bridge: deps.bridge,
+            session,
+          });
+          return {
+            response: {
+              jsonrpc: '2.0',
+              id,
+              result,
+            },
+          };
+        }
+
+        const upstreamRes = await session.upstream.send('tools/call', msg.params);
         return {
           response: {
             jsonrpc: '2.0',
             id,
-            result,
+            ...(upstreamRes.error ? { error: upstreamRes.error } : { result: upstreamRes.result }),
+          },
+        };
+      } catch (err) {
+        return {
+          response: {
+            jsonrpc: '2.0',
+            id,
+            error: {
+              code: -32603,
+              message: err instanceof Error ? err.message : 'Erro ao executar ferramenta MCP',
+            },
           },
         };
       }
+    }
 
-      const upstreamRes = await session.upstream.send('tools/call', msg.params);
+    // Forward standard MCP methods (resources/*, prompts/*, logging/*, etc.)
+    try {
+      const upstreamRes = await session.upstream.send(msg.method, msg.params);
       return {
         response: {
           jsonrpc: '2.0',
@@ -234,17 +272,18 @@ export function createMcpRoutes(sessionManager: McpSessionManager) {
           ...(upstreamRes.error ? { error: upstreamRes.error } : { result: upstreamRes.result }),
         },
       };
+    } catch (err) {
+      return {
+        response: {
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32603,
+            message: err instanceof Error ? err.message : `Erro ao encaminhar método ${msg.method}`,
+          },
+        },
+      };
     }
-
-    // Forward standard MCP methods (resources/*, prompts/*, logging/*, etc.)
-    const upstreamRes = await session.upstream.send(msg.method, msg.params);
-    return {
-      response: {
-        jsonrpc: '2.0',
-        id,
-        ...(upstreamRes.error ? { error: upstreamRes.error } : { result: upstreamRes.result }),
-      },
-    };
   }
 
   router.post('/', async (c) => {
@@ -300,21 +339,25 @@ export function createMcpRoutes(sessionManager: McpSessionManager) {
     const encoder = new TextEncoder();
     let keepAlive: NodeJS.Timeout | null = null;
     let closed = false;
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+
+    const closeStream = () => {
+      if (closed) return;
+      closed = true;
+      if (keepAlive) clearInterval(keepAlive);
+      session.sseClosers.delete(closeStream);
+      if (streamController) {
+        try {
+          streamController.close();
+        } catch {
+          // stream already closed by client
+        }
+      }
+    };
 
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        const closeStream = () => {
-          if (closed) return;
-          closed = true;
-          if (keepAlive) clearInterval(keepAlive);
-          session.sseClosers.delete(closeStream);
-          try {
-            controller.close();
-          } catch {
-            // ignore
-          }
-        };
-
+        streamController = controller;
         session.sseClosers.add(closeStream);
         controller.enqueue(encoder.encode(': connected\n\n'));
         keepAlive = setInterval(() => {
@@ -328,20 +371,15 @@ export function createMcpRoutes(sessionManager: McpSessionManager) {
         keepAlive.unref();
       },
       cancel() {
-        closed = true;
-        if (keepAlive) clearInterval(keepAlive);
+        closeStream();
       },
     });
 
-    return new Response(stream, {
-      status: 200,
-      headers: {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform',
-        Connection: 'keep-alive',
-        'Mcp-Session-Id': session.id,
-      },
-    });
+    c.header('Content-Type', 'text/event-stream; charset=utf-8');
+    c.header('Cache-Control', 'no-cache, no-transform');
+    c.header('Connection', 'keep-alive');
+    c.header('Mcp-Session-Id', session.id);
+    return c.body(stream, 200);
   });
 
   router.delete('/', async (c) => {

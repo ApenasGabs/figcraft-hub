@@ -38,7 +38,7 @@ export function createTokenRoutes() {
       userId: user.id,
       name: parsed.data.name,
       scopes: normalizeScopes(parsed.data.scopes),
-      expiresInDays: parsed.data.expiresInDays ?? 90,
+      expiresInDays: parsed.data.expiresInDays === undefined ? 90 : parsed.data.expiresInDays,
     });
 
     return c.json(

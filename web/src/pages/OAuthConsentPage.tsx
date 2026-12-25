@@ -79,7 +79,7 @@ export function OAuthConsentPage({ user, onCancelHome }: Props) {
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
-      <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-6 space-y-5 shadow-2xl">
+      <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-6 space-y-5">
         <div className="flex items-center gap-3">
           <div className="h-10 w-10 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-400">
             <Layers className="h-5 w-5" />
@@ -111,7 +111,7 @@ export function OAuthConsentPage({ user, onCancelHome }: Props) {
             <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5 space-y-1">
               <div className="text-xs text-zinc-400">Aplicativo solicitante</div>
               <div className="text-sm font-semibold text-white">{info.client.clientName}</div>
-              <div className="text-[11px] text-zinc-500 truncate">Redirecionar para: {info.client.redirectUri}</div>
+              <div className="text-xs text-zinc-500 truncate">Redirecionar para: {info.client.redirectUri}</div>
             </div>
 
             <div className="space-y-2.5">
@@ -137,7 +137,7 @@ export function OAuthConsentPage({ user, onCancelHome }: Props) {
                     />
                     <div className="space-y-0.5">
                       <div className="text-xs font-semibold text-zinc-100">{meta.title}</div>
-                      <div className="text-[11px] text-zinc-400 leading-relaxed">{meta.description}</div>
+                      <div className="text-xs text-zinc-400 leading-relaxed">{meta.description}</div>
                     </div>
                   </label>
                 );
