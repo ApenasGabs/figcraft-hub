@@ -38,6 +38,7 @@ export interface McpSession {
   lastActivityAt: number;
   initialized: boolean;
   sseClosers: Set<() => void>;
+  openedLinks: Array<{ figcraftFileId: string; linkId: string }>;
 }
 
 export type UpstreamFactory = (params: {
@@ -200,6 +201,7 @@ export class McpSessionManager {
   private readonly cliBin: string;
   private readonly wsPublicUrl: string;
   private readonly upstreamFactory: UpstreamFactory;
+  private onDestroyCallback?: (session: McpSession) => Promise<void>;
 
   constructor(options: {
     cliBin: string;
@@ -207,11 +209,13 @@ export class McpSessionManager {
     sessionTtlMinutes: number;
     maxSessions: number;
     upstreamFactory?: UpstreamFactory;
+    onDestroy?: (session: McpSession) => Promise<void>;
   }) {
     this.cliBin = options.cliBin;
     this.wsPublicUrl = options.wsPublicUrl;
     this.sessionTtlMs = options.sessionTtlMinutes * 60 * 1000;
     this.maxSessions = options.maxSessions;
+    this.onDestroyCallback = options.onDestroy;
     this.upstreamFactory =
       options.upstreamFactory ||
       (({ cliBin, sandboxDir, wsPublicUrl }) => new StdioFigcraftProcess(cliBin, sandboxDir, wsPublicUrl));
@@ -220,6 +224,10 @@ export class McpSessionManager {
       void this.sweepExpired();
     }, 60_000);
     this.sweepTimer.unref();
+  }
+
+  setOnDestroy(cb: (session: McpSession) => Promise<void>): void {
+    this.onDestroyCallback = cb;
   }
 
   private findOldestSessionId(filterUserId?: string): string | null {
@@ -278,6 +286,7 @@ export class McpSessionManager {
       lastActivityAt: Date.now(),
       initialized: false,
       sseClosers: new Set(),
+      openedLinks: [],
     };
     this.sessions.set(id, session);
     return session;
@@ -312,6 +321,12 @@ export class McpSessionManager {
     await session.upstream.close().catch((err: unknown) => {
       process.stderr.write(`[figcraft-mcp] error closing upstream for session ${sessionId}: ${String(err)}\n`);
     });
+    if (this.onDestroyCallback && session.openedLinks.length > 0) {
+      await this.onDestroyCallback(session).catch((err: unknown) => {
+        process.stderr.write(`[figcraft-mcp] error in onDestroy for session ${sessionId}: ${String(err)}\n`);
+      });
+    }
+    session.openedLinks.length = 0;
     await fs.rm(session.sandboxDir, { recursive: true, force: true }).catch((err: unknown) => {
       process.stderr.write(`[figcraft-mcp] error cleaning sandbox ${session.sandboxDir}: ${String(err)}\n`);
     });

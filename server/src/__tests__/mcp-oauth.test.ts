@@ -956,3 +956,82 @@ test('Web-MCP parity: expanded read-only commands, search/sort, hub_share_file a
     await sessionManager.shutdown();
   }
 });
+
+test('automatic link recycling revokes prior session/mcp links while keeping active share links intact', async () => {
+  const { app, bridge, sessionManager } = createMcpTestContext();
+  try {
+    const owner = await registerUser(app, 'Owner', 'recycle-owner@example.com');
+    const teamsRes = await app.request('/api/teams', { headers: { Cookie: owner.cookie } });
+    const { teams } = (await teamsRes.json()) as { teams: Array<{ id: string }> };
+    const projRes = await app.request(`/api/teams/${teams[0].id}/projects`, { headers: { Cookie: owner.cookie } });
+    const { projects } = (await projRes.json()) as { projects: Array<{ id: string }> };
+    const fileRes = await app.request(`/api/projects/${projects[0].id}/files`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ name: 'Recycle Target' }),
+    });
+    const { file } = (await fileRes.json()) as { file: { id: string } };
+
+    // 1. Create a share link -> must survive repeated session & MCP openings
+    const shareRes = await app.request(`/api/files/${file.id}/share`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ access: 'view', expiresInHours: 24 }),
+    });
+    assert.equal(shareRes.status, 200);
+    const activeAfterShare = [...bridge.links.values()].filter((l) => !l.revoked);
+    assert.equal(activeAfterShare.length, 1);
+
+    // 2. Open web session 4 times -> only 1 web session link + 1 share link remain active
+    for (let i = 0; i < 4; i++) {
+      const sRes = await app.request(`/api/files/${file.id}/session`, {
+        method: 'POST',
+        headers: { Cookie: owner.cookie },
+      });
+      assert.equal(sRes.status, 200);
+    }
+    const activeAfterWeb = [...bridge.links.values()].filter((l) => !l.revoked);
+    assert.equal(activeAfterWeb.length, 2);
+
+    // 3. Open via MCP 5 times -> only 1 mcp link + 1 web link + 1 share link remain active
+    const patRes = await app.request('/api/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ name: 'Recycle MCP', scopes: ['designs:write'] }),
+    });
+    const pat = ((await patRes.json()) as { token: string }).token;
+    const initRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pat}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+    });
+    const sid = initRes.headers.get('mcp-session-id')!;
+
+    for (let i = 0; i < 5; i++) {
+      const openRes = await app.request('/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pat}`, 'Mcp-Session-Id': sid },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: i + 10,
+          method: 'tools/call',
+          params: { name: 'hub_open_file', arguments: { fileId: file.id, access: 'edit' } },
+        }),
+      });
+      assert.equal(openRes.status, 200);
+    }
+    const activeAfterMcp = [...bridge.links.values()].filter((l) => !l.revoked);
+    assert.equal(activeAfterMcp.length, 3);
+
+    // 4. DELETE /mcp revokes the MCP session's link automatically -> back to 2 (1 web + 1 share)
+    const delRes = await app.request('/mcp', {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${pat}`, 'Mcp-Session-Id': sid },
+    });
+    assert.equal(delRes.status, 204);
+    const activeAfterDelete = [...bridge.links.values()].filter((l) => !l.revoked);
+    assert.equal(activeAfterDelete.length, 2);
+  } finally {
+    await sessionManager.shutdown();
+  }
+});

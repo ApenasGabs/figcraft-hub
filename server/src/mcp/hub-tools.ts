@@ -14,6 +14,7 @@ import {
 import { hasScope, type McpScope } from '../auth/tokens.js';
 import type { HubConfig } from '../config.js';
 import type { FigcraftAccess, FigcraftBridge } from '../figcraft/bridge.js';
+import { recycleExpiredLinks, recycleSessionLinks } from '../figcraft/link-cleanup.js';
 import type { McpSession } from './session-manager.js';
 
 export interface McpToolDefinition {
@@ -354,6 +355,8 @@ export async function executeHubTool(params: {
       );
     }
 
+    await recycleSessionLinks(db, bridge, { fileId: file.id, userId: user.id, purpose: 'mcp' });
+
     const expiresIso = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
     const link = await bridge.createLink({
       figcraftFileId: file.figcraft_file_id,
@@ -363,9 +366,10 @@ export async function executeHubTool(params: {
     });
 
     db.prepare(
-      `INSERT INTO active_links (id, file_id, figcraft_file_id, figcraft_link_id, user_id, access, expires_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO active_links (id, file_id, figcraft_file_id, figcraft_link_id, user_id, access, purpose, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'mcp', ?, ?)`
     ).run(generateId(), file.id, file.figcraft_file_id, link.linkId, user.id, requestedAccess, expiresIso, new Date().toISOString());
+    session.openedLinks.push({ figcraftFileId: file.figcraft_file_id, linkId: link.linkId });
 
     const joinRes = await session.upstream.send('tools/call', {
       name: 'run_command',
@@ -445,6 +449,8 @@ export async function executeHubTool(params: {
     const expiresInHours = Math.max(1, Math.min(720, Number.isFinite(rawHours) ? rawHours : 168));
     const expiresIso = new Date(Date.now() + expiresInHours * 60 * 60 * 1000).toISOString();
 
+    await recycleExpiredLinks(db, bridge, file.id);
+
     const link = await bridge.createLink({
       figcraftFileId: file.figcraft_file_id,
       access: requestedAccess,
@@ -453,8 +459,8 @@ export async function executeHubTool(params: {
     });
 
     db.prepare(
-      `INSERT INTO active_links (id, file_id, figcraft_file_id, figcraft_link_id, user_id, access, expires_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO active_links (id, file_id, figcraft_file_id, figcraft_link_id, user_id, access, purpose, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'share', ?, ?)`
     ).run(generateId(), file.id, file.figcraft_file_id, link.linkId, user.id, requestedAccess, expiresIso, new Date().toISOString());
 
     const hubUrl = `${config.publicUrl}/editor/${encodeURIComponent(file.id)}`;
