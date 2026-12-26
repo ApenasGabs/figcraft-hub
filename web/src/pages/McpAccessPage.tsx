@@ -69,6 +69,9 @@ export function McpAccessPage({ user, onBack }: Props) {
   }
 
   async function handleClearLogs() {
+    if (!window.confirm('Deseja limpar todo o histórico de logs MCP? Esta ação não pode ser desfeita.')) {
+      return;
+    }
     setError(null);
     try {
       await api.clearMcpLogs();
@@ -608,8 +611,14 @@ export function McpAccessPage({ user, onBack }: Props) {
             </div>
           )}
 
-          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-            <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void loadLogs(logsOnlyErrors, logsToolFilter);
+            }}
+            className="flex flex-col sm:flex-row sm:items-center gap-3"
+          >
+            <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none shrink-0">
               <input
                 type="checkbox"
                 checked={logsOnlyErrors}
@@ -622,17 +631,23 @@ export function McpAccessPage({ user, onBack }: Props) {
               />
               Somente erros
             </label>
-            <input
-              type="text"
-              placeholder="Filtrar por tool ou comando (ex: hub_open_file, inspect_document)"
-              value={logsToolFilter}
-              onChange={(e) => setLogsToolFilter(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void loadLogs(logsOnlyErrors, logsToolFilter);
-              }}
-              className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs focus:outline-none focus:border-indigo-500"
-            />
-          </div>
+            <div className="flex items-center gap-2 flex-1">
+              <input
+                type="text"
+                aria-label="Filtrar logs por tool ou comando"
+                placeholder="Filtrar por tool ou comando (ex: hub_open_file, inspect_document)"
+                value={logsToolFilter}
+                onChange={(e) => setLogsToolFilter(e.target.value)}
+                className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm focus:outline-none focus:border-indigo-500"
+              />
+              <button
+                type="submit"
+                className="rounded-lg border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 px-3 py-2 text-xs font-medium cursor-pointer shrink-0"
+              >
+                Filtrar
+              </button>
+            </div>
+          </form>
 
           {logsLoading && logs.length === 0 ? (
             <div className="text-xs text-zinc-500 py-2">Carregando logs...</div>

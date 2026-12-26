@@ -127,7 +127,7 @@ export function createMcpRoutes(sessionManager: McpSessionManager) {
           },
         };
       } catch (err) {
-        await sessionManager.destroySession(session.id);
+        await sessionManager.destroySession(session.id, 'init_failed');
         return {
           response: {
             jsonrpc: '2.0',
@@ -419,18 +419,69 @@ export function createMcpRoutes(sessionManager: McpSessionManager) {
 
   // Streamable HTTP SSE channel for server-initiated notifications / keep-alive
   router.get('/', (c) => {
+    const startedAt = Date.now();
+    const db = c.get('db');
     const token = extractBearerHeader(c.req.header('authorization'));
-    const auth = token ? authenticateBearerToken(c.get('db'), token) : null;
-    if (!auth) return unauthorizedResponse(c);
+    const auth = token ? authenticateBearerToken(db, token) : null;
+    if (!auth) {
+      recordMcpAuditLog(db, {
+        httpMethod: 'GET',
+        rpcMethod: 'sse/connect',
+        httpStatus: 401,
+        rpcErrorCode: -32001,
+        isError: true,
+        errorMessage: 'Autenticação Bearer obrigatória (PAT ou OAuth 2.1)',
+        durationMs: Date.now() - startedAt,
+      });
+      return unauthorizedResponse(c);
+    }
 
     const sessionId = c.req.header('mcp-session-id');
     if (!sessionId) {
+      recordMcpAuditLog(db, {
+        userId: auth.user.id,
+        userEmail: auth.user.email,
+        tokenType: auth.tokenType,
+        clientId: auth.clientId || null,
+        httpMethod: 'GET',
+        rpcMethod: 'sse/connect',
+        httpStatus: 400,
+        isError: true,
+        errorMessage: 'Header Mcp-Session-Id obrigatório',
+        durationMs: Date.now() - startedAt,
+      });
       return c.json({ error: 'Header Mcp-Session-Id obrigatório' }, 400);
     }
     const session = sessionManager.getSession(sessionId, auth.user.id);
     if (!session) {
+      recordMcpAuditLog(db, {
+        userId: auth.user.id,
+        userEmail: auth.user.email,
+        tokenType: auth.tokenType,
+        clientId: auth.clientId || null,
+        sessionId,
+        httpMethod: 'GET',
+        rpcMethod: 'sse/connect',
+        httpStatus: 404,
+        isError: true,
+        errorMessage: 'Sessão MCP não encontrada ou expirada',
+        durationMs: Date.now() - startedAt,
+      });
       return c.json({ error: 'Sessão MCP não encontrada ou expirada' }, 404);
     }
+
+    recordMcpAuditLog(db, {
+      userId: auth.user.id,
+      userEmail: auth.user.email,
+      tokenType: auth.tokenType,
+      clientId: auth.clientId || null,
+      sessionId: session.id,
+      httpMethod: 'GET',
+      rpcMethod: 'sse/connect',
+      httpStatus: 200,
+      isError: false,
+      durationMs: Date.now() - startedAt,
+    });
 
     const encoder = new TextEncoder();
     let keepAlive: NodeJS.Timeout | null = null;
@@ -479,20 +530,70 @@ export function createMcpRoutes(sessionManager: McpSessionManager) {
   });
 
   router.delete('/', async (c) => {
+    const startedAt = Date.now();
+    const db = c.get('db');
     const token = extractBearerHeader(c.req.header('authorization'));
-    const auth = token ? authenticateBearerToken(c.get('db'), token) : null;
-    if (!auth) return unauthorizedResponse(c);
+    const auth = token ? authenticateBearerToken(db, token) : null;
+    if (!auth) {
+      recordMcpAuditLog(db, {
+        httpMethod: 'DELETE',
+        rpcMethod: 'session/delete',
+        httpStatus: 401,
+        rpcErrorCode: -32001,
+        isError: true,
+        errorMessage: 'Autenticação Bearer obrigatória (PAT ou OAuth 2.1)',
+        durationMs: Date.now() - startedAt,
+      });
+      return unauthorizedResponse(c);
+    }
 
     const sessionId = c.req.header('mcp-session-id');
     if (!sessionId) {
+      recordMcpAuditLog(db, {
+        userId: auth.user.id,
+        userEmail: auth.user.email,
+        tokenType: auth.tokenType,
+        clientId: auth.clientId || null,
+        httpMethod: 'DELETE',
+        rpcMethod: 'session/delete',
+        httpStatus: 400,
+        isError: true,
+        errorMessage: 'Header Mcp-Session-Id obrigatório',
+        durationMs: Date.now() - startedAt,
+      });
       return c.json({ error: 'Header Mcp-Session-Id obrigatório' }, 400);
     }
     const session = sessionManager.getSession(sessionId, auth.user.id);
     if (!session) {
+      recordMcpAuditLog(db, {
+        userId: auth.user.id,
+        userEmail: auth.user.email,
+        tokenType: auth.tokenType,
+        clientId: auth.clientId || null,
+        sessionId,
+        httpMethod: 'DELETE',
+        rpcMethod: 'session/delete',
+        httpStatus: 404,
+        isError: true,
+        errorMessage: 'Sessão MCP não encontrada',
+        durationMs: Date.now() - startedAt,
+      });
       return c.json({ error: 'Sessão MCP não encontrada' }, 404);
     }
 
     await sessionManager.destroySession(sessionId, 'client_delete');
+    recordMcpAuditLog(db, {
+      userId: auth.user.id,
+      userEmail: auth.user.email,
+      tokenType: auth.tokenType,
+      clientId: auth.clientId || null,
+      sessionId,
+      httpMethod: 'DELETE',
+      rpcMethod: 'session/delete',
+      httpStatus: 204,
+      isError: false,
+      durationMs: Date.now() - startedAt,
+    });
     return c.body(null, 204);
   });
 

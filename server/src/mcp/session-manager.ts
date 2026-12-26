@@ -385,7 +385,7 @@ export class McpSessionManager {
 
   async destroySession(
     sessionId: string,
-    reason: 'client_delete' | 'evicted_lru_user' | 'evicted_lru_global' | 'expired_ttl' | 'shutdown' = 'client_delete'
+    reason: 'client_delete' | 'evicted_lru_user' | 'evicted_lru_global' | 'expired_ttl' | 'init_failed' | 'shutdown' = 'client_delete'
   ): Promise<boolean> {
     const session = this.sessions.get(sessionId);
     if (!session) return false;
