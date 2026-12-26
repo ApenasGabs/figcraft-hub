@@ -5,10 +5,12 @@ import { SESSION_COOKIE_NAME, getUserBySessionToken, type AuthUser } from './aut
 import type { HubConfig } from './config.js';
 import type { FigcraftBridge } from './figcraft/bridge.js';
 import { revokeLinksByIds } from './figcraft/link-cleanup.js';
+import { recordMcpAuditLog } from './mcp/audit-log.js';
 import { McpSessionManager } from './mcp/session-manager.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createFileRoutes } from './routes/files.js';
 import { createMcpRoutes } from './routes/mcp.js';
+import { createMcpLogsRoutes } from './routes/mcp-logs.js';
 import { createOAuthApiRoutes, createOAuthPublicRoutes, createWellKnownRoutes } from './routes/oauth.js';
 import { createProjectRoutes } from './routes/projects.js';
 import { createTeamRoutes } from './routes/teams.js';
@@ -52,6 +54,18 @@ export function createApp(deps: {
     });
   sessionManager.setOnDestroy(async (session) => {
     await revokeLinksByIds(deps.db, deps.bridge, session.openedLinks);
+  });
+  sessionManager.setOnLifecycleEvent((ev) => {
+    recordMcpAuditLog(deps.db, {
+      eventType: 'lifecycle',
+      userId: ev.userId,
+      userEmail: ev.userEmail || null,
+      clientId: ev.clientId || null,
+      sessionId: ev.sessionId,
+      rpcMethod: ev.event,
+      isError: Boolean(ev.isError),
+      errorMessage: ev.detail || null,
+    });
   });
 
   app.use('*', async (c, next) => {
@@ -99,6 +113,7 @@ export function createApp(deps: {
   app.route('/api/teams', createTeamRoutes());
   app.route('/api/tokens', createTokenRoutes());
   app.route('/api/oauth', createOAuthApiRoutes());
+  app.route('/api/mcp', createMcpLogsRoutes());
   app.route('/api', createProjectRoutes());
   app.route('/api', createFileRoutes());
 

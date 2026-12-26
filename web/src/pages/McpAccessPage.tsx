@@ -1,7 +1,22 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Check, Copy, Globe, KeyRound, Plus, ShieldCheck, Terminal, Trash2 } from 'lucide-react';
+import { Activity, ArrowLeft, Check, Copy, Globe, KeyRound, Plus, RefreshCw, ShieldCheck, Terminal, Trash2 } from 'lucide-react';
 import { api } from '../api/client';
-import type { ApiTokenRecord, McpScope, OAuthClientRecord, OAuthGrantSummary, User } from '../types';
+import type {
+  ApiTokenRecord,
+  McpAuditLogRecord,
+  McpAuditSummary,
+  McpScope,
+  OAuthClientRecord,
+  OAuthGrantSummary,
+  User,
+} from '../types';
+
+function formatBytes(bytes: number | null): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 const OAUTH_PRESETS = [
   { id: 'meta-muse', label: 'Meta Muse', name: 'Meta Muse', redirectUri: 'https://agent.meta.ai/api/hatch/oauth/callback' },
@@ -34,6 +49,38 @@ export function McpAccessPage({ user, onBack }: Props) {
   const [clientRedirectUri, setClientRedirectUri] = useState('https://agent.meta.ai/api/hatch/oauth/callback');
   const [creatingClient, setCreatingClient] = useState(false);
 
+  const [logs, setLogs] = useState<McpAuditLogRecord[]>([]);
+  const [logSummary, setLogSummary] = useState<McpAuditSummary | null>(null);
+  const [logsOnlyErrors, setLogsOnlyErrors] = useState(false);
+  const [logsToolFilter, setLogsToolFilter] = useState('');
+  const [logsLoading, setLogsLoading] = useState(false);
+
+  async function loadLogs(onlyErrors = logsOnlyErrors, tool = logsToolFilter) {
+    setLogsLoading(true);
+    try {
+      const res = await api.listMcpLogs({ onlyErrors, tool: tool.trim() || undefined, limit: 100 });
+      setLogs(res.logs);
+      setLogSummary(res.summary);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao carregar logs MCP');
+    } finally {
+      setLogsLoading(false);
+    }
+  }
+
+  async function handleClearLogs() {
+    if (!window.confirm('Deseja limpar todo o histórico de logs MCP? Esta ação não pode ser desfeita.')) {
+      return;
+    }
+    setError(null);
+    try {
+      await api.clearMcpLogs();
+      await loadLogs();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao limpar logs MCP');
+    }
+  }
+
   async function loadAll() {
     setLoading(true);
     setError(null);
@@ -56,6 +103,7 @@ export function McpAccessPage({ user, onBack }: Props) {
 
   useEffect(() => {
     void loadAll();
+    void loadLogs(false, '');
   }, []);
 
   async function copyText(key: string, text: string) {
@@ -496,6 +544,160 @@ export function McpAccessPage({ user, onBack }: Props) {
                   </button>
                 </div>
               ))}
+            </div>
+          )}
+        </section>
+
+        {/* MCP Audit Logs & Diagnostics */}
+        <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <Activity className="h-4 w-4 text-indigo-400 mt-0.5 shrink-0" />
+              <div>
+                <h2 className="text-sm font-semibold">Logs &amp; Diagnóstico MCP</h2>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Histórico persistente de chamadas, latência, volume de dados e erros/evictions das sessões remotas.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => void loadLogs()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${logsLoading ? 'animate-spin' : ''}`} /> Atualizar
+              </button>
+              <button
+                type="button"
+                onClick={() => copyText('logs-json', JSON.stringify({ summary: logSummary, logs }, null, 2))}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+              >
+                {copiedKey === 'logs-json' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                {copiedKey === 'logs-json' ? 'Copiado' : 'Copiar JSON'}
+              </button>
+              {user.isSuperadmin && (
+                <button
+                  type="button"
+                  onClick={handleClearLogs}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-400 hover:text-red-300 hover:border-red-500/40 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Limpar
+                </button>
+              )}
+            </div>
+          </div>
+
+          {logSummary && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+                <div className="text-xs text-zinc-400">Chamadas</div>
+                <div className="text-lg font-semibold mt-0.5">{logSummary.total}</div>
+              </div>
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+                <div className="text-xs text-zinc-400">Erros</div>
+                <div className={`text-lg font-semibold mt-0.5 ${logSummary.errors > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+                  {logSummary.errors}
+                </div>
+              </div>
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+                <div className="text-xs text-zinc-400">Latência média</div>
+                <div className="text-lg font-semibold mt-0.5">{logSummary.avgDurationMs} ms</div>
+              </div>
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+                <div className="text-xs text-zinc-400">Volume enviado</div>
+                <div className="text-lg font-semibold mt-0.5">{formatBytes(logSummary.totalBytes)}</div>
+              </div>
+            </div>
+          )}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void loadLogs(logsOnlyErrors, logsToolFilter);
+            }}
+            className="flex flex-col sm:flex-row sm:items-center gap-3"
+          >
+            <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none shrink-0">
+              <input
+                type="checkbox"
+                checked={logsOnlyErrors}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setLogsOnlyErrors(next);
+                  void loadLogs(next, logsToolFilter);
+                }}
+                className="rounded border-zinc-700 bg-zinc-950 text-indigo-500"
+              />
+              Somente erros
+            </label>
+            <div className="flex items-center gap-2 flex-1">
+              <input
+                type="text"
+                aria-label="Filtrar logs por tool ou comando"
+                placeholder="Filtrar por tool ou comando (ex: hub_open_file, inspect_document)"
+                value={logsToolFilter}
+                onChange={(e) => setLogsToolFilter(e.target.value)}
+                className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm focus:outline-none focus:border-indigo-500"
+              />
+              <button
+                type="submit"
+                className="rounded-lg border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 px-3 py-2 text-xs font-medium cursor-pointer shrink-0"
+              >
+                Filtrar
+              </button>
+            </div>
+          </form>
+
+          {logsLoading && logs.length === 0 ? (
+            <div className="text-xs text-zinc-500 py-2">Carregando logs...</div>
+          ) : logs.length === 0 ? (
+            <div className="text-xs text-zinc-500 py-2">Nenhum evento MCP registrado para os filtros selecionados.</div>
+          ) : (
+            <div className="divide-y divide-zinc-800/80 border border-zinc-800 rounded-xl overflow-hidden max-h-96 overflow-y-auto">
+              {logs.map((entry) => {
+                const label = entry.commandId
+                  ? `${entry.toolName}:${entry.commandId}`
+                  : entry.toolName || entry.rpcMethod || entry.httpMethod || 'mcp';
+                return (
+                  <div key={entry.id} className="px-4 py-2.5 bg-zinc-950/40 space-y-1">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-2 flex-wrap min-w-0">
+                        <span
+                          className={`text-xs px-2 py-0.5 rounded-full font-medium ${
+                            entry.isError
+                              ? 'bg-red-500/15 text-red-300 border border-red-500/30'
+                              : entry.eventType === 'lifecycle'
+                                ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                                : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                          }`}
+                        >
+                          {entry.isError ? 'ERRO' : entry.eventType === 'lifecycle' ? 'SESSÃO' : 'OK'}
+                        </span>
+                        <code className="text-xs text-zinc-200 break-all">{label}</code>
+                        {entry.httpStatus && <span className="text-xs text-zinc-500">HTTP {entry.httpStatus}</span>}
+                        {entry.rpcErrorCode !== null && (
+                          <span className="text-xs text-red-400">RPC {entry.rpcErrorCode}</span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 text-xs text-zinc-500 shrink-0">
+                        {entry.durationMs !== null && <span>{entry.durationMs} ms</span>}
+                        {entry.responseBytes !== null && entry.responseBytes > 0 && (
+                          <span>{formatBytes(entry.responseBytes)}</span>
+                        )}
+                        <span>{new Date(entry.createdAt).toLocaleString('pt-BR')}</span>
+                      </div>
+                    </div>
+                    {entry.errorMessage && (
+                      <div className="text-xs text-red-300 break-words">{entry.errorMessage}</div>
+                    )}
+                    <div className="text-xs text-zinc-500 flex items-center gap-2 flex-wrap">
+                      {entry.userEmail && <span>{entry.userEmail}</span>}
+                      {entry.sessionId && <span>sessão {entry.sessionId.slice(0, 8)}</span>}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>

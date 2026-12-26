@@ -186,6 +186,31 @@ function migrate(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_oauth_refresh_tokens_family ON oauth_refresh_tokens(family_id);
     CREATE INDEX IF NOT EXISTS idx_oauth_refresh_tokens_user_client ON oauth_refresh_tokens(user_id, client_id);
+
+    CREATE TABLE IF NOT EXISTS mcp_audit_logs (
+      id TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL,
+      event_type TEXT NOT NULL DEFAULT 'request',
+      user_id TEXT,
+      user_email TEXT,
+      token_type TEXT,
+      client_id TEXT,
+      session_id TEXT,
+      http_method TEXT,
+      rpc_method TEXT,
+      tool_name TEXT,
+      command_id TEXT,
+      http_status INTEGER,
+      rpc_error_code INTEGER,
+      is_error INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT,
+      duration_ms INTEGER,
+      response_bytes INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_mcp_audit_logs_created ON mcp_audit_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_mcp_audit_logs_error_created ON mcp_audit_logs(is_error, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_mcp_audit_logs_user_created ON mcp_audit_logs(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_mcp_audit_logs_session ON mcp_audit_logs(session_id);
   `);
 
   const fileColumns = db.prepare('PRAGMA table_info(files)').all() as Array<{ name: string }>;

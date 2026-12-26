@@ -1035,3 +1035,151 @@ test('automatic link recycling revokes prior session/mcp links while keeping act
     await sessionManager.shutdown();
   }
 });
+
+test('MCP audit logs persist requests/errors/lifecycle, enforce RBAC on /api/mcp/logs and sync files.updated_at', async () => {
+  const { app, db, sessionManager } = createMcpTestContext();
+  try {
+    const admin = await registerUser(app, 'Admin Logs', 'logs-admin@example.com');
+    const member = await registerUser(app, 'Member Logs', 'logs-member@example.com');
+
+    // Create a file with an old updated_at timestamp
+    const teamsRes = await app.request('/api/teams', { headers: { Cookie: admin.cookie } });
+    const { teams } = (await teamsRes.json()) as { teams: Array<{ id: string }> };
+    const projRes = await app.request(`/api/teams/${teams[0].id}/projects`, { headers: { Cookie: admin.cookie } });
+    const { projects } = (await projRes.json()) as { projects: Array<{ id: string }> };
+    const fileRes = await app.request(`/api/projects/${projects[0].id}/files`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: admin.cookie },
+      body: JSON.stringify({ name: 'Audit Target' }),
+    });
+    const { file } = (await fileRes.json()) as { file: { id: string } };
+    const oldTs = '2025-01-01T00:00:00.000Z';
+    db.prepare('UPDATE files SET updated_at = ? WHERE id = ?').run(oldTs, file.id);
+
+    // 1. Trigger a 401 unauthorized log
+    const unauth = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+    });
+    assert.equal(unauth.status, 401);
+
+    // 2. Admin initializes session, opens file in edit mode, calls create_node, closes session
+    const patRes = await app.request('/api/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: admin.cookie },
+      body: JSON.stringify({ name: 'Audit PAT', scopes: ['designs:write'] }),
+    });
+    const pat = ((await patRes.json()) as { token: string }).token;
+
+    const initRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pat}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+    });
+    const sid = initRes.headers.get('mcp-session-id')!;
+
+    await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pat}`, 'Mcp-Session-Id': sid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'hub_open_file', arguments: { fileId: file.id, access: 'edit' } },
+      }),
+    });
+
+    // Verify hub_open_file(edit) updated files.updated_at, then reset to verify create_node updates it independently
+    const afterOpen = db.prepare('SELECT updated_at FROM files WHERE id = ?').get(file.id) as { updated_at: string };
+    assert.notEqual(afterOpen.updated_at, oldTs);
+    db.prepare('UPDATE files SET updated_at = ? WHERE id = ?').run(oldTs, file.id);
+
+    await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pat}`, 'Mcp-Session-Id': sid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'create_node', arguments: { type: 'frame' } },
+      }),
+    });
+
+    // Verify create_node updated files.updated_at independently
+    const updatedRow = db.prepare('SELECT updated_at, updated_by FROM files WHERE id = ?').get(file.id) as {
+      updated_at: string;
+      updated_by: string;
+    };
+    assert.notEqual(updatedRow.updated_at, oldTs);
+    assert.equal(updatedRow.updated_by, admin.user.id);
+
+    // Trigger GET /mcp 400 (missing session header) and DELETE /mcp 204
+    const badSse = await app.request('/mcp', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${pat}` },
+    });
+    assert.equal(badSse.status, 400);
+
+    await app.request('/mcp', {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${pat}`, 'Mcp-Session-Id': sid },
+    });
+
+    // 3. Superadmin sees all logs (including 401, GET 400, DELETE 204 and lifecycle events)
+    const adminLogsRes = await app.request('/api/mcp/logs', { headers: { Cookie: admin.cookie } });
+    assert.equal(adminLogsRes.status, 200);
+    const adminLogs = (await adminLogsRes.json()) as {
+      summary: { total: number; errors: number };
+      logs: Array<{ httpMethod: string | null; rpcMethod: string | null; toolName: string | null; isError: boolean; httpStatus: number | null }>;
+    };
+    assert.ok(adminLogs.summary.total >= 7);
+    assert.ok(adminLogs.summary.errors >= 2);
+    assert.ok(adminLogs.logs.some((l) => l.toolName === 'hub_open_file'));
+    assert.ok(adminLogs.logs.some((l) => l.httpMethod === 'GET' && l.httpStatus === 400));
+    assert.ok(adminLogs.logs.some((l) => l.httpMethod === 'DELETE' && l.httpStatus === 204));
+    assert.ok(adminLogs.logs.some((l) => l.rpcMethod === 'session_closed_by_client'));
+
+    // Filter by tool=create_node
+    const toolFilterRes = await app.request('/api/mcp/logs?tool=create_node', { headers: { Cookie: admin.cookie } });
+    const toolFilter = (await toolFilterRes.json()) as { logs: Array<{ toolName: string | null }> };
+    assert.equal(toolFilter.logs.length, 1);
+    assert.equal(toolFilter.logs[0].toolName, 'create_node');
+
+    // Filter onlyErrors=true returns only errors
+    const errOnlyRes = await app.request('/api/mcp/logs?onlyErrors=true', { headers: { Cookie: admin.cookie } });
+    const errOnly = (await errOnlyRes.json()) as { logs: Array<{ isError: boolean }> };
+    assert.ok(errOnly.logs.length >= 2);
+    assert.ok(errOnly.logs.every((l) => l.isError));
+
+    // 4. Non-admin member cannot see admin's logs, sees own logs, and cannot clear logs (403)
+    const memberLogsRes = await app.request('/api/mcp/logs', { headers: { Cookie: member.cookie } });
+    const memberLogs = (await memberLogsRes.json()) as { summary: { total: number }; logs: unknown[] };
+    assert.equal(memberLogs.summary.total, 0);
+    assert.equal(memberLogs.logs.length, 0);
+
+    const memberPatRes = await app.request('/api/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: member.cookie },
+      body: JSON.stringify({ name: 'Member PAT', scopes: ['designs:read'] }),
+    });
+    const memberPat = ((await memberPatRes.json()) as { token: string }).token;
+    await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${memberPat}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+    });
+    const memberOwnLogs = (
+      await (await app.request('/api/mcp/logs', { headers: { Cookie: member.cookie } })).json()
+    ) as { summary: { total: number } };
+    assert.ok(memberOwnLogs.summary.total >= 1);
+
+    const forbiddenClear = await app.request('/api/mcp/logs', { method: 'DELETE', headers: { Cookie: member.cookie } });
+    assert.equal(forbiddenClear.status, 403);
+
+    const allowedClear = await app.request('/api/mcp/logs', { method: 'DELETE', headers: { Cookie: admin.cookie } });
+    assert.equal(allowedClear.status, 200);
+  } finally {
+    await sessionManager.shutdown();
+  }
+});

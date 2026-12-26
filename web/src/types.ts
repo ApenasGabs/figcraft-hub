@@ -146,3 +146,32 @@ export interface OAuthAuthorizeInfo {
   };
   requestedScopes: McpScope[];
 }
+
+export interface McpAuditLogRecord {
+  id: string;
+  createdAt: string;
+  eventType: string;
+  userId: string | null;
+  userEmail: string | null;
+  tokenType: string | null;
+  clientId: string | null;
+  sessionId: string | null;
+  httpMethod: string | null;
+  rpcMethod: string | null;
+  toolName: string | null;
+  commandId: string | null;
+  httpStatus: number | null;
+  rpcErrorCode: number | null;
+  isError: boolean;
+  errorMessage: string | null;
+  durationMs: number | null;
+  responseBytes: number | null;
+}
+
+export interface McpAuditSummary {
+  total: number;
+  errors: number;
+  avgDurationMs: number;
+  totalBytes: number;
+  topErrors: Array<{ message: string; count: number }>;
+}
