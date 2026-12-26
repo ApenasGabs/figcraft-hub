@@ -2,6 +2,8 @@ import type {
   ApiTokenRecord,
   DesignFile,
   EditorSession,
+  McpAuditLogRecord,
+  McpAuditSummary,
   McpScope,
   OAuthAuthorizeInfo,
   OAuthClientRecord,
@@ -204,4 +206,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  listMcpLogs: (params?: { onlyErrors?: boolean; tool?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.onlyErrors) qs.set('onlyErrors', 'true');
+    if (params?.tool) qs.set('tool', params.tool);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ summary: McpAuditSummary; logs: McpAuditLogRecord[] }>(`/api/mcp/logs${suffix}`);
+  },
+  clearMcpLogs: () => request<{ ok: boolean; deleted: number }>('/api/mcp/logs', { method: 'DELETE' }),
 };

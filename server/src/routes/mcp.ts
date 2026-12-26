@@ -1,9 +1,27 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../app.js';
 import { authenticateBearerToken, type BearerAuthContext } from '../auth/tokens.js';
+import { recordMcpAuditLog } from '../mcp/audit-log.js';
 import { executeHubTool, HUB_TOOL_DEFINITIONS, isHubTool } from '../mcp/hub-tools.js';
 import { assertToolCallAllowed, isToolVisibleForScopes } from '../mcp/policy.js';
 import type { JsonRpcRequest, JsonRpcResponse, McpSessionManager } from '../mcp/session-manager.js';
+
+function extractResponseErrorInfo(res: JsonRpcResponse | null): {
+  isError: boolean;
+  rpcErrorCode: number | null;
+  errorMessage: string | null;
+} {
+  if (!res) return { isError: false, rpcErrorCode: null, errorMessage: null };
+  if (res.error) {
+    return { isError: true, rpcErrorCode: res.error.code, errorMessage: res.error.message };
+  }
+  const result = res.result as { isError?: boolean; content?: Array<{ text?: string }> } | undefined;
+  if (result?.isError) {
+    const firstText = result.content?.find((item) => typeof item.text === 'string')?.text;
+    return { isError: true, rpcErrorCode: null, errorMessage: firstText || 'Tool returned isError=true' };
+  }
+  return { isError: false, rpcErrorCode: null, errorMessage: null };
+}
 
 function extractBearerHeader(authHeader: string | undefined): string | null {
   if (!authHeader) return null;
@@ -53,7 +71,10 @@ export function createMcpRoutes(sessionManager: McpSessionManager) {
     if (msg.method === 'initialize') {
       let session;
       try {
-        session = await sessionManager.createSession(auth.user.id, auth.scopes);
+        session = await sessionManager.createSession(auth.user.id, auth.scopes, {
+          userEmail: auth.user.email,
+          clientId: auth.clientId,
+        });
       } catch (err) {
         return {
           status: 503,
@@ -241,6 +262,17 @@ export function createMcpRoutes(sessionManager: McpSessionManager) {
         }
 
         const upstreamRes = await session.upstream.send('tools/call', msg.params);
+        const errInfo = extractResponseErrorInfo(upstreamRes);
+        if (
+          !errInfo.isError &&
+          session.activeFileId &&
+          session.activeFileAccess === 'edit' &&
+          !assertToolCallAllowed(toolName, toolArgs, ['designs:read']).allowed
+        ) {
+          deps.db
+            .prepare('UPDATE files SET updated_at = ?, updated_by = ? WHERE id = ?')
+            .run(new Date().toISOString(), auth.user.id, session.activeFileId);
+        }
         return {
           response: {
             jsonrpc: '2.0',
@@ -287,12 +319,36 @@ export function createMcpRoutes(sessionManager: McpSessionManager) {
   }
 
   router.post('/', async (c) => {
+    const startedAt = Date.now();
+    const db = c.get('db');
     const token = extractBearerHeader(c.req.header('authorization'));
-    const auth = token ? authenticateBearerToken(c.get('db'), token) : null;
-    if (!auth) return unauthorizedResponse(c);
+    const auth = token ? authenticateBearerToken(db, token) : null;
+    if (!auth) {
+      recordMcpAuditLog(db, {
+        httpMethod: 'POST',
+        httpStatus: 401,
+        rpcErrorCode: -32001,
+        isError: true,
+        errorMessage: 'Autenticação Bearer obrigatória (PAT ou OAuth 2.1)',
+        durationMs: Date.now() - startedAt,
+      });
+      return unauthorizedResponse(c);
+    }
 
     const payload = await c.req.json().catch(() => null);
     if (!payload || typeof payload !== 'object') {
+      recordMcpAuditLog(db, {
+        userId: auth.user.id,
+        userEmail: auth.user.email,
+        tokenType: auth.tokenType,
+        clientId: auth.clientId || null,
+        httpMethod: 'POST',
+        httpStatus: 400,
+        rpcErrorCode: -32700,
+        isError: true,
+        errorMessage: 'JSON-RPC inválido',
+        durationMs: Date.now() - startedAt,
+      });
       return c.json(
         { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'JSON-RPC inválido' } },
         400
@@ -300,14 +356,52 @@ export function createMcpRoutes(sessionManager: McpSessionManager) {
     }
 
     const sessionIdHeader = c.req.header('mcp-session-id');
-    const deps = { db: c.get('db'), config: c.get('config'), bridge: c.get('bridge') };
+    const deps = { db, config: c.get('config'), bridge: c.get('bridge') };
+
+    const logItem = (
+      item: JsonRpcRequest,
+      out: { response: JsonRpcResponse | null; sessionId?: string; status?: number },
+      itemStartedAt: number
+    ) => {
+      const toolName =
+        item.method === 'tools/call' && typeof item.params?.name === 'string' ? item.params.name : null;
+      const toolArgs =
+        item.method === 'tools/call' && item.params?.arguments && typeof item.params.arguments === 'object'
+          ? (item.params.arguments as Record<string, unknown>)
+          : null;
+      const commandId =
+        toolName === 'run_command' && typeof toolArgs?.command === 'string' ? toolArgs.command : null;
+      const errInfo = extractResponseErrorInfo(out.response);
+      const httpStatus = out.status || (out.response === null ? 202 : 200);
+      const responseBytes = out.response ? Buffer.byteLength(JSON.stringify(out.response), 'utf8') : 0;
+
+      recordMcpAuditLog(db, {
+        userId: auth.user.id,
+        userEmail: auth.user.email,
+        tokenType: auth.tokenType,
+        clientId: auth.clientId || null,
+        sessionId: out.sessionId || sessionIdHeader || null,
+        httpMethod: 'POST',
+        rpcMethod: item.method,
+        toolName,
+        commandId,
+        httpStatus,
+        rpcErrorCode: errInfo.rpcErrorCode,
+        isError: errInfo.isError || httpStatus >= 400,
+        errorMessage: errInfo.errorMessage,
+        durationMs: Date.now() - itemStartedAt,
+        responseBytes,
+      });
+    };
 
     if (Array.isArray(payload)) {
       const responses: JsonRpcResponse[] = [];
       let assignedSessionId: string | undefined;
       for (const item of payload as JsonRpcRequest[]) {
+        const itemStartedAt = Date.now();
         const out = await handleJsonRpcMessage(item, auth, assignedSessionId || sessionIdHeader, deps);
         if (out.sessionId) assignedSessionId = out.sessionId;
+        logItem(item, out, itemStartedAt);
         if (out.response) responses.push(out.response);
       }
       if (assignedSessionId) c.header('Mcp-Session-Id', assignedSessionId);
@@ -315,7 +409,9 @@ export function createMcpRoutes(sessionManager: McpSessionManager) {
       return c.json(responses, 200);
     }
 
-    const out = await handleJsonRpcMessage(payload as JsonRpcRequest, auth, sessionIdHeader, deps);
+    const singleItem = payload as JsonRpcRequest;
+    const out = await handleJsonRpcMessage(singleItem, auth, sessionIdHeader, deps);
+    logItem(singleItem, out, startedAt);
     if (out.sessionId) c.header('Mcp-Session-Id', out.sessionId);
     if (out.response === null) return c.body(null, out.status || 202);
     return c.json(out.response, out.status || 200);
@@ -396,7 +492,7 @@ export function createMcpRoutes(sessionManager: McpSessionManager) {
       return c.json({ error: 'Sessão MCP não encontrada' }, 404);
     }
 
-    await sessionManager.destroySession(sessionId);
+    await sessionManager.destroySession(sessionId, 'client_delete');
     return c.body(null, 204);
   });
 

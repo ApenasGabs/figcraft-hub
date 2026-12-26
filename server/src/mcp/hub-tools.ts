@@ -384,6 +384,16 @@ export async function executeHubTool(params: {
       return errorResult(`Falha ao abrir arquivo na sessão headless: ${joinError}`);
     }
 
+    session.activeFileId = file.id;
+    session.activeFileAccess = requestedAccess;
+    if (requestedAccess === 'edit') {
+      db.prepare('UPDATE files SET updated_at = ?, updated_by = ? WHERE id = ?').run(
+        new Date().toISOString(),
+        user.id,
+        file.id
+      );
+    }
+
     return okResult({
       opened: true,
       file: {

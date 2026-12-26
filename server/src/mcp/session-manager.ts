@@ -32,6 +32,8 @@ export interface McpUpstreamTransport {
 export interface McpSession {
   id: string;
   userId: string;
+  userEmail?: string;
+  clientId?: string;
   scopes: McpScope[];
   sandboxDir: string;
   upstream: McpUpstreamTransport;
@@ -39,6 +41,23 @@ export interface McpSession {
   initialized: boolean;
   sseClosers: Set<() => void>;
   openedLinks: Array<{ figcraftFileId: string; linkId: string }>;
+  activeFileId?: string;
+  activeFileAccess?: 'view' | 'comment' | 'edit';
+}
+
+export interface SessionLifecycleEvent {
+  event:
+    | 'session_created'
+    | 'session_evicted_lru'
+    | 'session_expired_ttl'
+    | 'session_closed_by_client'
+    | 'session_process_exit';
+  sessionId: string;
+  userId: string;
+  userEmail?: string;
+  clientId?: string;
+  isError?: boolean;
+  detail?: string;
 }
 
 export type UpstreamFactory = (params: {
@@ -46,6 +65,7 @@ export type UpstreamFactory = (params: {
   sandboxDir: string;
   wsPublicUrl: string;
   cliBin: string;
+  onUnexpectedExit?: (info: { code: number | null; signal: NodeJS.Signals | null; recentStderr: string }) => void;
 }) => McpUpstreamTransport;
 
 class StdioFigcraftProcess implements McpUpstreamTransport {
@@ -56,9 +76,16 @@ class StdioFigcraftProcess implements McpUpstreamTransport {
   >();
   private nextId = 1;
   private buffer = '';
+  private recentStderr: string[] = [];
   private closed = false;
+  private intentionallyClosed = false;
 
-  constructor(cliBin: string, sandboxDir: string, wsPublicUrl: string) {
+  constructor(
+    cliBin: string,
+    sandboxDir: string,
+    wsPublicUrl: string,
+    onUnexpectedExit?: (info: { code: number | null; signal: NodeJS.Signals | null; recentStderr: string }) => void
+  ) {
     this.child = spawn(
       cliBin,
       [
@@ -98,6 +125,13 @@ class StdioFigcraftProcess implements McpUpstreamTransport {
     this.child.stderr.setEncoding('utf8');
     this.child.stderr.on('data', (chunk: string) => {
       process.stderr.write(`[figcraft-mcp-worker] ${chunk}`);
+      for (const line of chunk.split('\n')) {
+        const trimmed = line.trim();
+        if (trimmed) {
+          this.recentStderr.push(trimmed);
+          if (this.recentStderr.length > 10) this.recentStderr.shift();
+        }
+      }
     });
 
     this.child.on('exit', (code, signal) => {
@@ -108,6 +142,9 @@ class StdioFigcraftProcess implements McpUpstreamTransport {
         entry.reject(err);
       }
       this.pending.clear();
+      if (!this.intentionallyClosed && onUnexpectedExit) {
+        onUnexpectedExit({ code, signal, recentStderr: this.recentStderr.join(' | ') });
+      }
     });
 
     this.child.on('error', (err) => {
@@ -178,6 +215,7 @@ class StdioFigcraftProcess implements McpUpstreamTransport {
 
   async close(): Promise<void> {
     if (this.closed) return;
+    this.intentionallyClosed = true;
     this.closed = true;
     for (const [, entry] of this.pending) {
       clearTimeout(entry.timer);
@@ -202,6 +240,7 @@ export class McpSessionManager {
   private readonly wsPublicUrl: string;
   private readonly upstreamFactory: UpstreamFactory;
   private onDestroyCallback?: (session: McpSession) => Promise<void>;
+  private onLifecycleCallback?: (event: SessionLifecycleEvent) => void;
 
   constructor(options: {
     cliBin: string;
@@ -210,15 +249,18 @@ export class McpSessionManager {
     maxSessions: number;
     upstreamFactory?: UpstreamFactory;
     onDestroy?: (session: McpSession) => Promise<void>;
+    onLifecycleEvent?: (event: SessionLifecycleEvent) => void;
   }) {
     this.cliBin = options.cliBin;
     this.wsPublicUrl = options.wsPublicUrl;
     this.sessionTtlMs = options.sessionTtlMinutes * 60 * 1000;
     this.maxSessions = options.maxSessions;
     this.onDestroyCallback = options.onDestroy;
+    this.onLifecycleCallback = options.onLifecycleEvent;
     this.upstreamFactory =
       options.upstreamFactory ||
-      (({ cliBin, sandboxDir, wsPublicUrl }) => new StdioFigcraftProcess(cliBin, sandboxDir, wsPublicUrl));
+      (({ cliBin, sandboxDir, wsPublicUrl, onUnexpectedExit }) =>
+        new StdioFigcraftProcess(cliBin, sandboxDir, wsPublicUrl, onUnexpectedExit));
 
     this.sweepTimer = setInterval(() => {
       void this.sweepExpired();
@@ -228,6 +270,19 @@ export class McpSessionManager {
 
   setOnDestroy(cb: (session: McpSession) => Promise<void>): void {
     this.onDestroyCallback = cb;
+  }
+
+  setOnLifecycleEvent(cb: (event: SessionLifecycleEvent) => void): void {
+    this.onLifecycleCallback = cb;
+  }
+
+  private emitLifecycle(event: SessionLifecycleEvent): void {
+    if (!this.onLifecycleCallback) return;
+    try {
+      this.onLifecycleCallback(event);
+    } catch (err) {
+      process.stderr.write(`[figcraft-mcp] error in lifecycle listener: ${String(err)}\n`);
+    }
   }
 
   private findOldestSessionId(filterUserId?: string): string | null {
@@ -243,7 +298,11 @@ export class McpSessionManager {
     return oldestId;
   }
 
-  async createSession(userId: string, scopes: McpScope[]): Promise<McpSession> {
+  async createSession(
+    userId: string,
+    scopes: McpScope[],
+    meta?: { userEmail?: string; clientId?: string }
+  ): Promise<McpSession> {
     await this.sweepExpired();
 
     // Evict oldest session for the same user when a stateless client opens many sessions without DELETE /mcp
@@ -255,7 +314,7 @@ export class McpSessionManager {
     while (userCount >= maxPerUser) {
       const victimId = this.findOldestSessionId(userId);
       if (!victimId) break;
-      await this.destroySession(victimId);
+      await this.destroySession(victimId, 'evicted_lru_user');
       userCount--;
     }
 
@@ -263,7 +322,7 @@ export class McpSessionManager {
     while (this.sessions.size >= this.maxSessions) {
       const victimId = this.findOldestSessionId();
       if (!victimId) break;
-      await this.destroySession(victimId);
+      await this.destroySession(victimId, 'evicted_lru_global');
     }
 
     const id = crypto.randomUUID();
@@ -275,11 +334,24 @@ export class McpSessionManager {
       sandboxDir,
       wsPublicUrl: this.wsPublicUrl,
       cliBin: this.cliBin,
+      onUnexpectedExit: ({ code, signal, recentStderr }) => {
+        this.emitLifecycle({
+          event: 'session_process_exit',
+          sessionId: id,
+          userId,
+          userEmail: meta?.userEmail,
+          clientId: meta?.clientId,
+          isError: true,
+          detail: `figcraft-cli exited unexpectedly (code=${String(code)}, signal=${String(signal)})${recentStderr ? `: ${recentStderr}` : ''}`,
+        });
+      },
     });
 
     const session: McpSession = {
       id,
       userId,
+      userEmail: meta?.userEmail,
+      clientId: meta?.clientId,
       scopes,
       sandboxDir,
       upstream,
@@ -289,6 +361,13 @@ export class McpSessionManager {
       openedLinks: [],
     };
     this.sessions.set(id, session);
+    this.emitLifecycle({
+      event: 'session_created',
+      sessionId: id,
+      userId,
+      userEmail: meta?.userEmail,
+      clientId: meta?.clientId,
+    });
     return session;
   }
 
@@ -297,17 +376,47 @@ export class McpSessionManager {
     if (!session) return null;
     if (session.userId !== userId) return null;
     if (Date.now() - session.lastActivityAt > this.sessionTtlMs) {
-      void this.destroySession(sessionId);
+      void this.destroySession(sessionId, 'expired_ttl');
       return null;
     }
     session.lastActivityAt = Date.now();
     return session;
   }
 
-  async destroySession(sessionId: string): Promise<boolean> {
+  async destroySession(
+    sessionId: string,
+    reason: 'client_delete' | 'evicted_lru_user' | 'evicted_lru_global' | 'expired_ttl' | 'shutdown' = 'client_delete'
+  ): Promise<boolean> {
     const session = this.sessions.get(sessionId);
     if (!session) return false;
     this.sessions.delete(sessionId);
+
+    if (reason === 'evicted_lru_user' || reason === 'evicted_lru_global') {
+      this.emitLifecycle({
+        event: 'session_evicted_lru',
+        sessionId,
+        userId: session.userId,
+        userEmail: session.userEmail,
+        clientId: session.clientId,
+        detail: reason === 'evicted_lru_user' ? 'Per-user LRU limit reached' : 'Global LRU limit reached',
+      });
+    } else if (reason === 'expired_ttl') {
+      this.emitLifecycle({
+        event: 'session_expired_ttl',
+        sessionId,
+        userId: session.userId,
+        userEmail: session.userEmail,
+        clientId: session.clientId,
+      });
+    } else if (reason === 'client_delete') {
+      this.emitLifecycle({
+        event: 'session_closed_by_client',
+        sessionId,
+        userId: session.userId,
+        userEmail: session.userEmail,
+        clientId: session.clientId,
+      });
+    }
 
     for (const closeSse of session.sseClosers) {
       try {
@@ -342,7 +451,7 @@ export class McpSessionManager {
       }
     }
     for (const id of expired) {
-      await this.destroySession(id);
+      await this.destroySession(id, 'expired_ttl');
     }
   }
 
@@ -350,7 +459,7 @@ export class McpSessionManager {
     clearInterval(this.sweepTimer);
     const ids = [...this.sessions.keys()];
     for (const id of ids) {
-      await this.destroySession(id);
+      await this.destroySession(id, 'shutdown');
     }
   }
 }
